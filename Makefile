@@ -1,21 +1,33 @@
-ifeq ($(KERNELRELEASE),)
+CROSS_COMPILE ?=
+CC := $(CROSS_COMPILE)gcc
 
-KERNELDIR ?= /home/linux/workdir/linux-3.4.39/
-CROSS_COMPILE = arm-linux-
-ROOTFS ?= /source/rootfs/
-PWD := $(shell pwd)
+TARGET := gtmt
+BUILD_DIR := build
 
-modules:
-	$(MAKE) CROSS_COMPILE=$(CROSS_COMPILE) -C $(KERNELDIR) M=$(PWD) modules
+CPPFLAGS += -Iinclude -Iinclude/driver
+CFLAGS ?= -Wall -Wextra -O2 -g
+CFLAGS += -pthread
+LDFLAGS += -pthread
+LDLIBS +=
 
-modules_install:
-	$(MAKE) -C $(KERNELDIR) M=$(PWD) INSTALL_MOD_PATH=$(ROOTFS) modules_install
+SRCS := main.c \
+	$(wildcard src/*.c) \
+	$(wildcard driver/*.c)
+OBJS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(SRCS))
+DEPS := $(OBJS:.o=.d)
+
+.PHONY: all clean
+
+all: $(TARGET)
+
+$(TARGET): $(OBJS)
+	$(CC) $(LDFLAGS) $(OBJS) $(LDLIBS) -o $@
+
+$(BUILD_DIR)/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -MMD -MP -c $< -o $@
 
 clean:
-	rm -rf *.o *~ core .depend .*.cmd *.ko *.mod.c .tmp_versions Module* modules*
+	rm -rf $(BUILD_DIR) $(TARGET)
 
-.PHONY: modules modules_install clean
-
-else
-    obj-m := fs6818_pwm.o
-endif
+-include $(DEPS)
