@@ -1,42 +1,119 @@
-#include <stddef.h>
+/* main.c - 主程序：共享状态定义、模块生命周期编排、命令行主线程
+ *
+ * 启动顺序：
+ *   1) 解析命令行参数（--data-dir/--host/--port/--selftest/--version/--help）
+ *   2) 装载配置 config.ini + 运行期设置 settings.txt
+ *   3) 初始化本地存储（样品/批次/记录/事件/离线队列）
+ *   4) 按模块表顺序初始化业务模块，再为需要并发执行的模块创建线程
+ *   5) 主线程进入命令行循环
+ * 退出顺序：
+ *   command_loop() 返回 -> 置运行标志为 0 -> 等待全部线程结束 ->
+ *   按初始化逆序调用各模块的 deinit -> 释放存储与状态锁
+ */
+#include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "alarm.h"
 #include "command.h"
 #include "common.h"
+#include "config.h"
 #include "fan_ctrl.h"
 #include "indicator.h"
 #include "led_key.h"
+#include "proto.h"
 #include "sensor.h"
+#include "store.h"
 #include "upload.h"
 
 #define ARRAY_LEN(array) (sizeof(array) / sizeof((array)[0]))
 
-/* 共享运行状态与其互斥锁，供全部业务线程使用。 */
+/* 全部业务线程共享的运行状态与其互斥锁；定义处只有 main.c，
+ * 其它模块通过 common.h 的 extern 声明与 GTMT_STATUS_LOCK() 访问。 */
 SysStatus g_sys_status;
 pthread_mutex_t g_status_mutex = PTHREAD_MUTEX_INITIALIZER;
 
+/* 运行标志：1 继续运行，0 要求所有业务线程退出。 */
+volatile int g_app_running = 1;
+
+/* 业务模块描述：名字用于日志，init/deinit 成对出现，
+ * worker 为 NULL 表示该模块不需要独立线程（如命令行）。 */
 typedef struct {
-    const char *name;
-    int (*init)(void);
-    void *(*worker)(void *);
-    void (*deinit)(void);
-    pthread_t tid;
-    int started;
+    const char *name;               /* 模块名，仅用于错误日志 */
+    int (*init)(void);              /* 初始化函数，返回 0 表示成功 */
+    void *(*worker)(void *);        /* 线程入口，NULL 表示无线程 */
+    void (*deinit)(void);           /* 反初始化函数，NULL 表示无需释放 */
+    pthread_t tid;                  /* 线程句柄 */
+    int started;                    /* 线程是否已创建 */
 } Module;
 
-/* 需要初始化的业务模块；无独立线程的模块将 worker 设为 NULL。 */
+/* 模块表：初始化按数组顺序，反初始化按逆序。
+ * indicator 最先初始化：它负责打开三色灯并压低内核 printk 控制台输出，
+ * 避免后续各驱动初始化时的调试信息刷屏串口终端；
+ * command 最后初始化，因为它依赖其它模块提供的查询接口。 */
 static Module g_modules[] = {
+    {"indicator", indicator_init, indicator_thread, indicator_deinit, 0, 0},
     {"sensor",    sensor_init,    sensor_thread,    sensor_deinit,    0, 0},
-    {"led_key",   led_key_init,   led_key_thread,   led_key_deinit,   0, 0},
-    {"indicator", indicator_init, NULL,             indicator_deinit, 0, 0},
-    {"alarm",     alarm_init,     alarm_thread,     alarm_deinit,     0, 0},
     {"fan_ctrl",  fan_ctrl_init,  fan_ctrl_thread,  fan_ctrl_deinit,  0, 0},
+    {"alarm",     alarm_init,     alarm_thread,     alarm_deinit,     0, 0},
+    {"led_key",   led_key_init,   led_key_thread,   led_key_deinit,   0, 0},
     {"upload",    upload_init,    upload_thread,    upload_deinit,    0, 0},
     {"command",   command_init,   NULL,             NULL,             0, 0},
 };
 
+/* ---------------------------------------------------------------
+ * 共享状态接口
+ * --------------------------------------------------------------- */
+
+/* 初始化运行控制标志与共享状态。
+ * 参数：无。
+ * 返回值：无。
+ * 说明：互斥锁用静态初始化器创建，无需显式 destroy 之前也能安全使用；
+ *       状态清零后把温度阈值填成配置默认值，其余字段由业务模块填充。 */
+void status_init(void)
+{
+    g_app_running = 1;
+    memset(&g_sys_status, 0, sizeof(g_sys_status));
+    g_sys_status.fan_remote = FAN_REMOTE_AUTO;
+    g_sys_status.temp_upper = g_cfg.temp_upper;
+    g_sys_status.temp_lower = g_cfg.temp_lower;
+    snprintf(g_sys_status.phone, sizeof(g_sys_status.phone), "%s", g_cfg.phone);
+    snprintf(g_sys_status.active_batch, sizeof(g_sys_status.active_batch), "-");
+    snprintf(g_sys_status.batch_route, sizeof(g_sys_status.batch_route), "-");
+}
+
+/* 取共享状态快照。
+ * 参数：out —— 输出缓冲区，不能为 NULL。
+ * 返回值：无。
+ * 说明：加锁后整体复制，保证调用者拿到同一时刻的一致数据。 */
+void status_snapshot(SysStatus *out)
+{
+    GTMT_STATUS_LOCK();
+    *out = g_sys_status;
+    GTMT_STATUS_UNLOCK();
+}
+
+/* 查询运行标志。
+ * 返回值：1 继续运行，0 应退出。 */
+int app_is_running(void)
+{
+    return g_app_running;
+}
+
+/* 请求所有业务线程退出。
+ * 说明：只置标志，真正的等待与资源释放在 main() 中完成。 */
+void app_request_exit(void)
+{
+    g_app_running = 0;
+}
+
+/* ---------------------------------------------------------------
+ * 模块生命周期
+ * --------------------------------------------------------------- */
+
+/* 按模块表顺序初始化。
+ * 返回值：0 全部成功；-1 某模块失败（错误模块名写入 stderr）。 */
 static int init_modules(void)
 {
     size_t i;
@@ -55,6 +132,8 @@ static int init_modules(void)
     return 0;
 }
 
+/* 为需要并发的模块创建线程。
+ * 返回值：0 全部创建成功；-1 中途失败（已创建的线程由调用者回收）。 */
 static int start_workers(void)
 {
     size_t i;
@@ -78,6 +157,8 @@ static int start_workers(void)
     return 0;
 }
 
+/* 回收全部已创建的线程。
+ * 说明：调用前必须已置 g_app_running=0，否则线程不会退出而阻塞在此。 */
 static void join_workers(void)
 {
     size_t i;
@@ -98,6 +179,8 @@ static void join_workers(void)
     }
 }
 
+/* 按初始化的逆序释放模块资源。
+ * 说明：逆序保证依赖关系正确（例如先停显示再关 I2C 设备）。 */
 static void deinit_modules(void)
 {
     size_t i = ARRAY_LEN(g_modules);
@@ -110,27 +193,134 @@ static void deinit_modules(void)
     }
 }
 
-int main(void)
+/* ---------------------------------------------------------------
+ * 进程级初始化
+ * --------------------------------------------------------------- */
+
+/* 安装退出信号处理。
+ * 说明：SIGHUP 被忽略，串口调试终端断开时程序继续运行；
+ *       SIGINT/SIGTERM 走 command_on_signal()，只置退出标志，不做 I/O。 */
+static void install_signals(void)
 {
-    memset(&g_sys_status, 0, sizeof(g_sys_status));
+    struct sigaction sa;
+
+    signal(SIGHUP, SIG_IGN);
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = command_on_signal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;                /* 不自动重启系统调用，让阻塞的 fgets 返回 */
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+}
+
+/* 解析命令行参数并完成"配置 -> 存储 -> 状态"的启动链。
+ * 参数：argc/argv —— 主函数入参。
+ * 返回值：0 可以继续启动；1 已经处理完毕应直接退出（--version/--help/--selftest）；
+ *         -1 启动失败。
+ * 说明：--data-dir 指定数据目录，--host/--port 覆盖平台地址，
+ *       --selftest 只做协议自检，不初始化硬件。 */
+static int bootstrap(int argc, char **argv)
+{
+    const char *data_dir = CONFIG_DEFAULT_DATA_DIR;
+    const char *host = NULL;
+    int port = 0;
+    int selftest = 0;
+    int i;
+
+    for (i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--data-dir") && i + 1 < argc) {
+            data_dir = argv[++i];
+        } else if (!strcmp(argv[i], "--host") && i + 1 < argc) {
+            host = argv[++i];
+        } else if (!strcmp(argv[i], "--port") && i + 1 < argc) {
+            port = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--selftest")) {
+            selftest = 1;
+        } else if (!strcmp(argv[i], "--version")) {
+            printf("%s v%s\n", APP_NAME, APP_VERSION);
+            return 1;
+        } else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
+            printf("用法: gtmt [--data-dir DIR] [--host IP] [--port N] [--selftest]\n"
+                   "  --data-dir DIR  指定数据目录（默认 data）\n"
+                   "  --host IP       覆盖平台 IP（优先于 config.ini）\n"
+                   "  --port N        覆盖平台端口\n"
+                   "  --selftest      只运行协议自检后退出\n"
+                   "  --version       打印版本\n");
+            return 1;
+        }
+    }
+
+    if (selftest) {
+        /* 自检需要手机号/终端 ID 的默认 BCD，因此先装载出厂默认配置，
+         * 但不创建数据目录、不碰硬件，保证 --selftest 可在任何环境执行。 */
+        config_set_defaults();
+        printf("协议自检: %s\n", proto_selftest() ? "通过" : "失败");
+        return 1;
+    }
+
+    if (!config_load(data_dir, host, port)) {
+        fprintf(stderr, "GTMT: 装载配置失败\n");
+        return -1;
+    }
+    if (store_init(g_cfg.data_dir) != 0) {
+        fprintf(stderr, "GTMT: 初始化本地存储失败: %s\n", g_cfg.data_dir);
+        return -1;
+    }
+    /* settings.txt 中的运行期阈值/电话优先于 config.ini */
+    config_apply_settings();
+    status_init();
+
+    /* 若上次退出时仍有进行中的批次，恢复到运行状态，便于上报时分包 */
+    {
+        Batch active;
+
+        if (store_batch_active(&active)) {
+            GTMT_STATUS_LOCK();
+            snprintf(g_sys_status.active_batch, sizeof(g_sys_status.active_batch), "%s", active.id);
+            snprintf(g_sys_status.batch_route, sizeof(g_sys_status.batch_route), "%s", active.route);
+            GTMT_STATUS_UNLOCK();
+        }
+    }
+
+    return 0;
+}
+
+/* 主函数。
+ * 参数：argc/argv —— 命令行参数。
+ * 返回值：0 正常退出，1 启动失败。
+ * 执行流程：见文件头注释。 */
+int main(int argc, char **argv)
+{
+    int rc;
+
+    setvbuf(stdout, NULL, _IONBF, 0);   /* 串口调试时保证日志实时输出 */
+    install_signals();
+
+    rc = bootstrap(argc, argv);
+    if (rc != 0) {
+        return (rc > 0) ? 0 : 1;
+    }
 
     if (init_modules() != 0) {
-        (void)pthread_mutex_destroy(&g_status_mutex);
+        deinit_modules();
+        store_deinit();
         return 1;
     }
 
     if (start_workers() != 0) {
+        app_request_exit();
         join_workers();
         deinit_modules();
-        (void)pthread_mutex_destroy(&g_status_mutex);
+        store_deinit();
         return 1;
     }
 
-    /* 主线程负责命令行交互。 */
-    command_loop();
+    command_loop();                     /* 主线程处理命令行，返回即代表退出 */
 
-    join_workers();
+    app_request_exit();                 /* 通知全部业务线程结束 */
+    join_workers();                     /* 等待线程真正退出后再释放硬件 */
     deinit_modules();
-    (void)pthread_mutex_destroy(&g_status_mutex);
+    store_deinit();
+
     return 0;
 }

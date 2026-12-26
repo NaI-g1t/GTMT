@@ -1,18 +1,28 @@
 #ifndef GTMT_DRV_LED_NUM_H
 #define GTMT_DRV_LED_NUM_H
 
-#include <stdint.h>
+/* =====================================================================
+ * 驱动：8 位数码管（ZLG72128，I2C-2 / 0x30，共阴）
+ * ZLG72128 驱动只提供滚动写入接口，无法整屏刷新，因此本驱动通过 I2C
+ * 直写显示缓冲 DpRam0~7（寄存器 0x10~0x17）实现整屏刷新。
+ * ===================================================================== */
 
-/* 初始化数码管 GPIO，返回 0 表示成功。 */
+/* 初始化数码管驱动：复用 I2C 总线并清屏。
+ * 参数：无。
+ * 返回值：0 成功；-1 I2C 设备不可用。 */
 int drv_led_num_init(void);
 
-/* 设置当前段码。 */
-void drv_led_num_set_segment(uint8_t segment);
+/* 显示 8 位字符。
+ * 参数：text8 —— 字符串，最多取前 8 个字符。
+ *   支持：'0'~'9' 数字、'.' 并入前一位的小数点、'-' 负号、其它字符显示为空白。
+ * 返回值：无。
+ * 说明：不足 8 位时右侧补空白；BOARD_SEG_REVERSE=1 时整屏左右镜像。 */
+void drv_led_num_show(const char *text8);
 
-/* 选择当前点亮的数码管位。 */
-void drv_led_num_select_digit(uint8_t digit);
-
-/* 关闭数码管显示。 */
+/* 清屏（8 位全灭）。 */
 void drv_led_num_clear(void);
+
+/* 清屏并释放资源。 */
+void drv_led_num_deinit(void);
 
 #endif /* GTMT_DRV_LED_NUM_H */
