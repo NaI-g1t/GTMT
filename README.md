@@ -16,6 +16,7 @@ GTMT/
 │   ├── upload.h        # 业务层：数据上传业务逻辑
 │   ├── command.h       # 业务层：命令行命令处理
 │   ├── common.h        # 结构体、宏、互斥锁
+│   ├── board_conf.h    # 板级设备节点、I2C 地址与服务器配置
 │   └── driver/         # 驱动层头文件
 │       ├── drv_temp.h
 │       ├── drv_door.h
@@ -23,7 +24,9 @@ GTMT/
 │       ├── drv_key.h
 │       ├── drv_led_rgb.h
 │       ├── drv_buzzer.h
-│       └── drv_fan.h
+│       ├── drv_fan.h
+│       ├── drv_net.h
+│       └── drv_gps.h
 ├── src/                # 业务层实现
 │   ├── sensor.c
 │   ├── led_key.c
@@ -39,7 +42,9 @@ GTMT/
 │   ├── drv_key.c
 │   ├── drv_led_rgb.c
 │   ├── drv_buzzer.c
-│   └── drv_fan.c
+│   ├── drv_fan.c
+│   ├── drv_net.c
+│   └── drv_gps.c
 ├── history_path/
 │   └── path01.txt      # 历史轨迹示例数据
 ├── Makefile
@@ -50,8 +55,11 @@ GTMT/
 
 - 业务层头文件集中在 `include/`，实现集中在 `src/`。
 - 驱动层头文件集中在 `include/driver/`，实现集中在 `driver/`。
-- 业务层只通过 `drv_*.h` 访问硬件；温度、箱门、数码管、按键、三色灯、蜂鸣器和风扇都由独立驱动模块封装。
+- 业务层通过 `#include "driver/drv_*.h"` 访问硬件；温度、箱门、数码管、按键、三色灯、蜂鸣器、风扇、网络和 GPS 都由独立驱动模块封装。
+- 板级设备节点、I2C 地址与服务器地址集中在 `include/board_conf.h`，驱动层按需引用。
 - 共享状态 `g_sys_status` 与互斥锁 `g_status_mutex` 定义在 `main.c`，声明在 `include/common.h`。
+- 驱动接口约定：初始化与读取类函数返回 0 表示成功、非 0 表示失败；纯设置类函数返回 `void`；驱动层不包含业务头文件。
+- 退出时 `main()` 按初始化逆序调用各业务模块的 `*_deinit()`，关闭蜂鸣器、熄灭指示灯、停止风扇并释放资源。
 
 ## 构建
 

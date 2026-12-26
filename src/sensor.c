@@ -1,7 +1,7 @@
 #include "sensor.h"
 
-#include "drv_door.h"
-#include "drv_temp.h"
+#include "driver/drv_door.h"
+#include "driver/drv_temp.h"
 
 int sensor_init(void)
 {
@@ -13,6 +13,11 @@ int sensor_update(void)
 {
     /* TODO: 读取温度与箱门状态并更新 g_sys_status。 */
     return 0;
+}
+
+void sensor_deinit(void)
+{
+    /* TODO: 释放温度传感器与箱门检测硬件资源。 */
 }
 
 void *sensor_thread(void *arg)

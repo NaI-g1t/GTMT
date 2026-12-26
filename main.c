@@ -21,19 +21,20 @@ typedef struct {
     const char *name;
     int (*init)(void);
     void *(*worker)(void *);
+    void (*deinit)(void);
     pthread_t tid;
     int started;
 } Module;
 
 /* 需要初始化的业务模块；无独立线程的模块将 worker 设为 NULL。 */
 static Module g_modules[] = {
-    {"sensor",    sensor_init,    sensor_thread,    0, 0},
-    {"led_key",   led_key_init,   led_key_thread,   0, 0},
-    {"indicator", indicator_init, NULL,             0, 0},
-    {"alarm",     alarm_init,     alarm_thread,     0, 0},
-    {"fan_ctrl",  fan_ctrl_init,  fan_ctrl_thread,  0, 0},
-    {"upload",    upload_init,    upload_thread,    0, 0},
-    {"command",   command_init,   NULL,             0, 0},
+    {"sensor",    sensor_init,    sensor_thread,    sensor_deinit,    0, 0},
+    {"led_key",   led_key_init,   led_key_thread,   led_key_deinit,   0, 0},
+    {"indicator", indicator_init, NULL,             indicator_deinit, 0, 0},
+    {"alarm",     alarm_init,     alarm_thread,     alarm_deinit,     0, 0},
+    {"fan_ctrl",  fan_ctrl_init,  fan_ctrl_thread,  fan_ctrl_deinit,  0, 0},
+    {"upload",    upload_init,    upload_thread,    upload_deinit,    0, 0},
+    {"command",   command_init,   NULL,             NULL,             0, 0},
 };
 
 static int init_modules(void)
@@ -97,6 +98,18 @@ static void join_workers(void)
     }
 }
 
+static void deinit_modules(void)
+{
+    size_t i = ARRAY_LEN(g_modules);
+
+    while (i > 0) {
+        --i;
+        if (g_modules[i].deinit != NULL) {
+            g_modules[i].deinit();
+        }
+    }
+}
+
 int main(void)
 {
     memset(&g_sys_status, 0, sizeof(g_sys_status));
@@ -108,6 +121,7 @@ int main(void)
 
     if (start_workers() != 0) {
         join_workers();
+        deinit_modules();
         (void)pthread_mutex_destroy(&g_status_mutex);
         return 1;
     }
@@ -116,6 +130,7 @@ int main(void)
     command_loop();
 
     join_workers();
+    deinit_modules();
     (void)pthread_mutex_destroy(&g_status_mutex);
     return 0;
 }

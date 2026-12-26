@@ -1,4 +1,6 @@
-#include "drv_buzzer.h"
+#include "driver/drv_buzzer.h"
+
+#include "board_conf.h"
 
 int drv_buzzer_init(void)
 {

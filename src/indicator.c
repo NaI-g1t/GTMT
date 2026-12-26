@@ -1,11 +1,16 @@
 #include "indicator.h"
 
-#include "drv_led_rgb.h"
+#include "driver/drv_led_rgb.h"
 
 int indicator_init(void)
 {
     /* TODO: 初始化指示灯状态并点亮启动模式。 */
     return 0;
+}
+
+void indicator_deinit(void)
+{
+    /* TODO: 关闭三色指示灯并释放业务资源。 */
 }
 
 int indicator_set_mode(IndicatorMode mode)

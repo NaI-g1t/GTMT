@@ -21,4 +21,7 @@ void led_key_tick(void);
 /* 业务线程入口：扫描按键、刷新数码管并处理计时。 */
 void *led_key_thread(void *arg);
 
+/* 释放按键与数码管业务资源。 */
+void led_key_deinit(void);
+
 #endif /* GTMT_LED_KEY_H */

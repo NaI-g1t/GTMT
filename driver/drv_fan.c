@@ -1,4 +1,6 @@
-#include "drv_fan.h"
+#include "driver/drv_fan.h"
+
+#include "board_conf.h"
 
 int drv_fan_init(void)
 {

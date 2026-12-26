@@ -25,4 +25,7 @@ void alarm_clear(void);
 /* 业务线程入口：周期执行报警检测。 */
 void *alarm_thread(void *arg);
 
+/* 关闭蜂鸣器并释放报警业务资源。 */
+void alarm_deinit(void);
+
 #endif /* GTMT_ALARM_H */

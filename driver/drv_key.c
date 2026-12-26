@@ -1,4 +1,6 @@
-#include "drv_key.h"
+#include "driver/drv_key.h"
+
+#include "board_conf.h"
 
 int drv_key_init(void)
 {

@@ -23,4 +23,7 @@ IndicatorMode indicator_get_mode(void);
 /* 根据当前模式刷新三色指示灯硬件输出。 */
 void indicator_refresh(void);
 
+/* 关闭三色指示灯并释放业务资源。 */
+void indicator_deinit(void);
+
 #endif /* GTMT_INDICATOR_H */

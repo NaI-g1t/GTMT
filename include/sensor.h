@@ -15,4 +15,7 @@ int sensor_update(void);
 /* 业务线程入口：周期采样温度与箱门状态。 */
 void *sensor_thread(void *arg);
 
+/* 释放温度传感器与箱门检测硬件资源。 */
+void sensor_deinit(void);
+
 #endif /* GTMT_SENSOR_H */

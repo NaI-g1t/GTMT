@@ -1,4 +1,6 @@
-#include "drv_temp.h"
+#include "driver/drv_temp.h"
+
+#include "board_conf.h"
 
 int drv_temp_init(void)
 {

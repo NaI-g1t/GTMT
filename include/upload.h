@@ -18,4 +18,7 @@ int upload_once(void);
 /* 业务线程入口：周期执行数据上传。 */
 void *upload_thread(void *arg);
 
+/* 关闭上传通道并释放资源。 */
+void upload_deinit(void);
+
 #endif /* GTMT_UPLOAD_H */

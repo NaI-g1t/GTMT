@@ -1,4 +1,6 @@
-#include "drv_led_num.h"
+#include "driver/drv_led_num.h"
+
+#include "board_conf.h"
 
 int drv_led_num_init(void)
 {

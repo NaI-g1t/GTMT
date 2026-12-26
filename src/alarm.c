@@ -1,12 +1,17 @@
 #include "alarm.h"
 
-#include "drv_buzzer.h"
+#include "driver/drv_buzzer.h"
 #include "indicator.h"
 
 int alarm_init(void)
 {
     /* TODO: 初始化报警类型、开门计时与蜂鸣器状态。 */
     return 0;
+}
+
+void alarm_deinit(void)
+{
+    /* TODO: 关闭蜂鸣器并释放报警业务资源。 */
 }
 
 AlarmType alarm_get_type(void)

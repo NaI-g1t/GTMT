@@ -1,4 +1,6 @@
-#include "drv_door.h"
+#include "driver/drv_door.h"
+
+#include "board_conf.h"
 
 int drv_door_init(void)
 {

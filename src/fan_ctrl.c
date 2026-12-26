@@ -1,11 +1,16 @@
 #include "fan_ctrl.h"
 
-#include "drv_fan.h"
+#include "driver/drv_fan.h"
 
 int fan_ctrl_init(void)
 {
     /* TODO: 初始化风扇温控状态。 */
     return 0;
+}
+
+void fan_ctrl_deinit(void)
+{
+    /* TODO: 关闭风扇并释放温控业务资源。 */
 }
 
 void fan_ctrl_update(void)
