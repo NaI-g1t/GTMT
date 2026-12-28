@@ -55,7 +55,7 @@ void config_set_defaults(void);
  *   2) 数据目录内不存在 config.ini 时写出带注释的默认配置文件。
  *   3) 逐行解析 key=value，忽略空行与 # 注释，非法值保持默认。
  *   4) 最后应用命令行覆盖，并校验温度上下限的合法性。
- * 注意：温度下限必须严格小于上限，否则恢复为默认 -6.00~12.50℃。 */
+ * 注意：温度下限必须严格小于上限，否则恢复为默认 -6.00~32.00℃。 */
 int  config_load(const char *data_dir, const char *host_override, int port_override);
 
 /* 在数据目录内拼出完整路径。

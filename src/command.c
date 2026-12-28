@@ -8,10 +8,13 @@
  */
 #include "command.h"
 
+#include <errno.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "common.h"
 #include "config.h"
@@ -867,12 +870,59 @@ int command_execute(const char *line)
  * 返回值：无。
  * 核心逻辑：1) 输出程序名/版本、数据目录与平台地址、温度阈值与上报周期、操作提示；
  *           2) 记一条 APP_BOOT 事件，便于上位机看到本次启动；
- *           3) 循环条件为 app_is_running() 且 fgets 未到 EOF；每行交给
- *              command_execute()，返回 1（quit/exit）时跳出；
+ *           3) 循环条件为 app_is_running()；每行由 command_read_line() 读取，
+ *              交给 command_execute()，返回 1（quit/exit）时跳出；
  *           4) 退出前记 APP_EXIT 事件并调用 app_request_exit()，通知各业务线程结束。
- * 注意事项：信号（SIGINT/SIGTERM）不打断当前行，只把运行标志清零，
- *           因此 fgets 返回后循环条件即失效；stdin 关闭（EOF）也走同一条退出路径。
+ * 注意事项：command_read_line() 用 poll + read 而不是 fgets()，使 SIGINT 后
+ *           最多 200ms 退出；stdin 关闭（EOF）也走同一条退出路径。
  */
+static int command_read_line(char *line, size_t sz)
+{
+    size_t n = 0;
+    int overflow = 0;
+
+    while (app_is_running()) {
+        struct pollfd pfd;
+        char ch;
+        ssize_t r;
+        int rc;
+
+        pfd.fd = STDIN_FILENO;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        rc = poll(&pfd, 1, 200);
+        if (rc < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (rc == 0) continue;
+        if (!(pfd.revents & (POLLIN | POLLHUP))) continue;
+
+        r = read(STDIN_FILENO, &ch, 1);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (r == 0) return -1;
+        if (ch == '\n') {
+            if (overflow) {
+                overflow = 0;
+                n = 0;
+                continue;
+            }
+            line[n] = '\0';
+            return (int)n;
+        }
+        if (ch == '\r') continue;
+        if (n + 1 < sz) {
+            line[n++] = ch;
+        } else {
+            overflow = 1;
+        }
+    }
+    return -1;
+}
+
 void command_loop(void)
 {
     char line[CMD_LINE_MAX];
@@ -888,7 +938,8 @@ void command_loop(void)
     printf("============================================================\n");
     store_event("INFO", "APP", "APP_BOOT", "主程序启动, 平台 %s:%d", g_cfg.server_ip, g_cfg.server_port);
 
-    while (app_is_running() && fgets(line, sizeof(line), stdin)) {
+    while (app_is_running()) {
+        if (command_read_line(line, sizeof(line)) < 0) break;
         if (command_execute(line) == 1) break;
     }
 

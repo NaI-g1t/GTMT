@@ -53,6 +53,9 @@
 /* 历史轨迹待发帧缓冲长度（单点 0x0200 帧转义后远小于该值）。 */
 #define UPLOAD_PATH_FRAME      256
 
+/* 单个链路会话内最多处理并打印的 0x8001 平台通用应答次数，超出后静默忽略。 */
+#define UPLOAD_PLAT_ACK_MAX    3
+
 /* 当前接收缓冲及其已收字节数（按 0x7E 找帧头，允许半包残留）。 */
 static uint8_t  g_rx[UPLOAD_RX_BUF];
 static int      g_rx_len;
@@ -62,6 +65,9 @@ static uint16_t g_tx_seq;
 
 /* 链路状态镜像：1 本模块认为已连接；0 未连接或驱动已断开。 */
 static int      g_link_up;
+
+/* 当前链路会话已处理/打印的 0x8001 平台通用应答次数（连接/断开时复位）。 */
+static int      g_plat_ack_cnt;
 
 /* 调度时刻（单调毫秒）：下次重连、上次位置上报、上次心跳、下次离线补传。 */
 static uint64_t g_next_conn_ms;
@@ -137,6 +143,7 @@ static void link_down(const char *why)
     drv_net_close();
     g_link_up = 0;
     g_rx_len = 0;
+    g_plat_ack_cnt = 0;
     set_net_ok(0);
     log_line("[网络] 连接已断开(%s)，进入重连与离线缓存模式", why ? why : "未知");
     store_event("WARN", "NET", "NET_DOWN", "平台连接断开: %s", why ? why : "未知");
@@ -298,11 +305,13 @@ static void send_temp_ack(uint16_t ack_seq, uint8_t result, int upper, int lower
  * 功能：打印平台对终端上行报文的确认结果，失败时记录事件。
  * 参数：const ProtoFrame *f —— 已解析完成的帧。
  * 返回值：无（void）。
- * 核心逻辑：消息体长度小于 5 时打印长度异常并返回；否则取应答流水号、
- *           应答 ID 与结果：结果 0 打印"成功"，非 0 打印"失败(n)"并记录
- *           WARN/PLATFORM/ACK_FAIL 事件。
+ * 核心逻辑：同一链路会话内最多处理 UPLOAD_PLAT_ACK_MAX(3) 次，超出后直接
+ *           返回（静默忽略）；消息体长度小于 5 时打印长度异常并返回；否则取
+ *           应答流水号、应答 ID 与结果：结果 0 打印"成功"，非 0 打印
+ *           "失败(n)"并记录 WARN/PLATFORM/ACK_FAIL 事件。
  * 注意：本指令是平台对本终端报文的应答，终端不再回任何应答（避免应答风暴）；
- *       长度不足属非法帧，只记录日志、不影响链路。
+ *       长度不足属非法帧，只记录日志、不影响链路；
+ *       计数在链路断开/重连与 upload_init()/upload_deinit() 中复位。
  * ------------------------------------------------------------------ */
 static void handle_plat_ack(const ProtoFrame *f)
 {
@@ -310,6 +319,9 @@ static void handle_plat_ack(const ProtoFrame *f)
     uint16_t bl = f->body_len;
     uint16_t as, aid;
     uint8_t res;
+
+    if (g_plat_ack_cnt >= UPLOAD_PLAT_ACK_MAX) return;
+    g_plat_ack_cnt++;
 
     if (bl < 5) {
         log_line("[平台] 0x8001 通用应答长度异常(%u)", bl);
@@ -950,6 +962,7 @@ static void try_connect(uint64_t now)
     }
     g_link_up = 1;
     g_rx_len = 0;
+    g_plat_ack_cnt = 0;
     g_last_hb_ms = 0;
     if (store_offline_count() == 0) g_last_rep_ms = 0;
     set_net_ok(1);
@@ -1097,6 +1110,7 @@ int upload_init(void)
     g_link_up = 0;
     g_rx_len = 0;
     g_tx_seq = 0;
+    g_plat_ack_cnt = 0;
     g_next_conn_ms = 0;
     g_last_rep_ms = 0;
     g_last_hb_ms = 0;
@@ -1204,6 +1218,7 @@ void upload_deinit(void)
         g_rx_len = 0;
         set_net_ok(0);
     }
+    g_plat_ack_cnt = 0;
     drv_net_deinit();
     if (g_path_fp) {
         fclose(g_path_fp);

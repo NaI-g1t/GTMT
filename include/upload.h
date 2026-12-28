@@ -15,7 +15,7 @@
 #define UPLOAD_HISTORY_PATH     "history_path.txt"
 
 /* 重连间隔（毫秒）。 */
-#define UPLOAD_RECONNECT_MS     2000U
+#define UPLOAD_RECONNECT_MS     3000U
 
 /* 单次接收等待（毫秒），保证线程能及时响应退出标志。 */
 #define UPLOAD_RECV_TIMEOUT_MS  40

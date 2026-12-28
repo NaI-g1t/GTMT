@@ -208,7 +208,7 @@ static void install_signals(void)
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = command_on_signal;
     sigemptyset(&sa.sa_mask);
-    sa.sa_flags = 0;                /* 不自动重启系统调用，让阻塞的 fgets 返回 */
+    sa.sa_flags = 0;                /* 信号只置退出标志，命令行用 poll 轮询检查 */
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
 }

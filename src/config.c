@@ -30,14 +30,14 @@ static const char k_default_ini[] =
     "report_interval=10\n"
     "heartbeat_interval=30\n"
     "record_interval=5\n"
-    "door_hint_sec=60\n"
+    "door_hint_sec=10\n"
     "ui_idle_sec=10\n"
     "ui_cycle_sec=3\n"
     "offline_max=2000\n"
-    "temp_upper_c=12.50\n"
+    "temp_upper_c=32.00\n"
     "temp_lower_c=-6.00\n"
-    "phone=18031919621\n"
-    "terminal_bcd=091111222201\n";
+    "phone=15232258061\n"
+    "terminal_bcd=000000000103\n";
 
 /* 功能：恢复出厂默认配置。
  * 参数：无。
@@ -53,15 +53,15 @@ void config_set_defaults(void)
     g_cfg.report_interval    = 10;      /* 位置上报周期：10 秒 */
     g_cfg.heartbeat_interval = 30;      /* 心跳周期：30 秒 */
     g_cfg.record_interval    = 5;       /* 本地记录采样：5 秒 */
-    g_cfg.door_hint_sec      = 60;      /* 箱门持续开启 60 秒提示一次 */
+    g_cfg.door_hint_sec      = 10;      /* 箱门持续开启 60 秒提示一次 */
     g_cfg.ui_idle_sec        = 10;      /* 无按键 10 秒进入自动轮播 */
     g_cfg.ui_cycle_sec       = 3;       /* 轮播每页停留 3 秒 */
     g_cfg.offline_max        = 2000;    /* 离线缓存最多 2000 帧 */
-    g_cfg.temp_upper         = 3250;    /* 32.50 ℃ */
+    g_cfg.temp_upper         = 3200;    /* 32.00 ℃ */
     g_cfg.temp_lower         = -600;    /* -6.00 ℃ */
-    snprintf(g_cfg.phone, sizeof(g_cfg.phone), "18031919621");
-    snprintf(g_cfg.phone_bcd, sizeof(g_cfg.phone_bcd), "091111222201");
-    snprintf(g_cfg.term_bcd, sizeof(g_cfg.term_bcd), "091111222201");
+    snprintf(g_cfg.phone, sizeof(g_cfg.phone), "15232258061");
+    snprintf(g_cfg.phone_bcd, sizeof(g_cfg.phone_bcd), "015232258061");
+    snprintf(g_cfg.term_bcd, sizeof(g_cfg.term_bcd), "000000000103");
     s_phone_bcd_given = 0;
 }
 
@@ -145,7 +145,7 @@ void config_path(const char *name, char *out, size_t sz)
  *   2) ensure_dir 创建数据目录（失败即返回 0）；
  *   3) config.ini 不存在时写出默认文件，然后逐行解析 key=value；
  *   4) 应用命令行覆盖；
- *   5) 校验温度上下限，非法则回退到 -6.00~12.50℃。
+ *   5) 校验温度上下限，非法则回退到 -6.00~32.00℃。
  * 注意：解析时忽略空行与 # 注释行，没有 '=' 的行直接跳过；
  *       所有非法值都被静默忽略而不报错，保证坏配置不会导致终端无法启动。 */
 int config_load(const char *data_dir, const char *host_override, int port_override)
@@ -216,9 +216,9 @@ int config_load(const char *data_dir, const char *host_override, int port_overri
     }
 
     if (g_cfg.temp_lower >= g_cfg.temp_upper) {
-        log_line("[配置] 温度上下限非法(下限>=上限)，已恢复默认 -6.00~12.50℃");
+        log_line("[配置] 温度上下限非法(下限>=上限)，已恢复默认 -6.00~32.00℃");
         g_cfg.temp_lower = -600;
-        g_cfg.temp_upper = 1250;
+        g_cfg.temp_upper = 3200;
     }
 
     return 1;
@@ -254,8 +254,8 @@ void config_apply_settings(void)
         snprintf(g_cfg.phone, sizeof(g_cfg.phone), "%s", phone);
     }
     if (g_cfg.temp_lower >= g_cfg.temp_upper) {
-        log_line("[配置] settings.txt 中的温度上下限非法，已恢复默认 -6.00~12.50℃");
+        log_line("[配置] settings.txt 中的温度上下限非法，已恢复默认 -6.00~32.00℃");
         g_cfg.temp_lower = -600;
-        g_cfg.temp_upper = 1250;
+        g_cfg.temp_upper = 3200;
     }
 }
