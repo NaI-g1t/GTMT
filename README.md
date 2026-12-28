@@ -159,7 +159,7 @@ make syntax
 | `settings.txt` | 平台下发的阈值/电话，优先级高于 `config.ini` |
 | `samples.csv` / `batches.csv` | 样品与批次表 |
 | `records.csv`（19 列）/ `events.csv`（5 列） | 运输记录与事件日志 |
-| `offline_queue.txt` | 离线上行帧缓存（十六进制文本行，上限 `offline_max`） |
+| `offline_frames.txt` | 离线上行帧缓存（十六进制文本行，上限 `offline_max`） |
 | `status.json` | 运行态快照，1 秒刷新一次，供上位机轮询 |
 | `history_path.txt` | 历史轨迹示例文件（`uppath` 用） |
 | `exports/` | 导出目录 |
@@ -205,11 +205,26 @@ CSV 写入策略为"先写 `<文件>.tmp` 再 `rename` 原子替换"，日志与
 
 已在主机侧完成：
 
-1. `--selftest` 协议自检 18 项全部通过（含帧结构、转义、经纬度、BCD 时间、阈值应答）。
-2. 全量编译（21 个编译单元，`-Wall -Wextra`）零错误；Linux 专有头文件在主机上以临时垫片替代。
-3. 运行期功能验证：批次开启/结束、样品登记与状态流转、运输记录（含批次号）、事件日志、
-   四类导出、`uppath` 参数校验、未知命令提示、离线队列累计、`status.json` 刷新、`quit` 正常退出
-   （退出码 0，线程全部回收）。
+1. `--selftest` 协议自检 18 项全部通过（含帧结构、转义、经纬度、BCD 时间、阈值应答）；
+   自检期间临时使用示例 BCD 并在返回前恢复，不受现场手机号/终端 ID 配置影响。
+2. 全量语法检查（21 个编译单元，`-Wall -Wextra`）零错误；Linux 专有头文件在主机上以临时垫片替代。
+3. 核心功能测试全部通过：配置装载与 settings 覆盖、样品登记校验/查重/删除、
+   批次开启→样品运输中→结束→样品已交付、记录/事件追加、四类导出、
+   `status.json`（含 `local_door_alarm`）、离线队列先进先出（`offline_frames.txt`）、
+   温度/CSV/十六进制/距离工具函数。
+4. 命令行测试全部通过：`help/info/th/sample/batch/records/events/export/uppath/quit`、
+   非法参数与未知命令处理、`th` 本地阈值保存并立即生效。
+5. 运行期功能验证：离线队列累计、`uppath` 参数校验、`quit` 正常退出。
+
+本次迁移同时补齐/修正：
+
+- 本机门开超时报警（`local_door_alarm`）：门持续开启超过 `door_hint_sec` 秒触发蜂鸣器，
+  关门解除，参与 `alarm_active`、报警位、事件与 `status.json`。
+- 真实平台 0x8811 帧的兼容解析（`lenient_parse_8811`）。
+- 离线队列文件名恢复为 `offline_frames.txt`，与旧版本数据兼容。
+- 开机时间兜底校准（文件 mtime）与平台 HTTP Date 联网对时（`NO_NET_TIMESYNC=1` 可跳过）。
+- 修复批次结束时样品状态未批量置为 `DELIVERED` 的问题（样品行被重复切分）。
+- 恢复本地 `th` 温度阈值命令（原实现已有，帮助文本同步）。
 
 尚未完成（需要开发板）：
 

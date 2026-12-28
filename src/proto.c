@@ -566,9 +566,9 @@ static int st_fail;
  *   7) 用 SysStatus 组装 0x0200（门开+风扇开+蜂鸣器+温度越界），核对体长 38、
  *      附加项位置、报警/状态位与 UTC 时间 BCD。
  * 注意：
- *   - 用例第 3 步的 0x0200 样例要求 g_cfg.phone_bcd/term_bcd 为默认的 091111222201，
- *     若配置文件改过手机号，重建类用例会失败，属预期行为；
- *   - 只写 stdout，不改变任何全局状态（g_cfg 只读）；
+ *   - 样例帧固定使用示例 BCD 091111222201，自检期间临时覆盖 g_cfg 的
+ *     phone_bcd/term_bcd 并在返回前恢复，避免现场配置导致自检误报；
+ *   - 只写 stdout，除上述临时覆盖外不改变任何全局状态；
  *   - 依赖 printf 与 memcmp，不依赖浮点打印，便于在交叉环境比对输出。
  * ------------------------------------------------------------------ */
 int proto_selftest(void)
@@ -591,8 +591,15 @@ int proto_selftest(void)
     uint8_t body[64], frame[256];
     size_t n;
     int r;
+    char saved_phone[13];
+    char saved_term[13];
 
     st_fail = 0;
+    snprintf(saved_phone, sizeof(saved_phone), "%s", g_cfg.phone_bcd);
+    snprintf(saved_term, sizeof(saved_term), "%s", g_cfg.term_bcd);
+    /* 样例帧固定使用示例 BCD，避免现场配置的手机号/终端 ID 导致重建用例失败 */
+    snprintf(g_cfg.phone_bcd, sizeof(g_cfg.phone_bcd), "091111222201");
+    snprintf(g_cfg.term_bcd, sizeof(g_cfg.term_bcd), "091111222201");
     printf("== 协议自检 ==\n");
     printf("  cfg phone=%s term=%s\n", g_cfg.phone_bcd, g_cfg.term_bcd);
 
@@ -687,6 +694,8 @@ int proto_selftest(void)
                  "时间按 UTC BCD 编码");
     }
 
+    snprintf(g_cfg.phone_bcd, sizeof(g_cfg.phone_bcd), "%s", saved_phone);
+    snprintf(g_cfg.term_bcd, sizeof(g_cfg.term_bcd), "%s", saved_term);
     printf("== 自检结果: %s (%d 失败) ==\n", st_fail == 0 ? "全部通过" : "存在失败", st_fail);
     return st_fail == 0;
 }

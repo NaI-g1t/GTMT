@@ -10,10 +10,20 @@
  *   command_loop() 返回 -> 置运行标志为 0 -> 等待全部线程结束 ->
  *   按初始化逆序调用各模块的 deinit -> 释放存储与状态锁
  */
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "alarm.h"
 #include "command.h"
@@ -26,6 +36,7 @@
 #include "sensor.h"
 #include "store.h"
 #include "upload.h"
+#include "util.h"
 
 #define ARRAY_LEN(array) (sizeof(array) / sizeof((array)[0]))
 
@@ -213,6 +224,257 @@ static void install_signals(void)
     sigaction(SIGTERM, &sa, NULL);
 }
 
+/* ------------------------------------------------------------------
+ * fix_clock_if_needed —— 启动时系统时间异常兜底校准
+ * 功能：开发板无电池 RTC，重启后系统时间会回到 2015-01-01，导致上报的
+ *       0x0200 时间戳比平台已有记录还旧而无法刷新最新位置。启动时若发现
+ *       系统时间早于 2024-01-01，则用可执行文件 / 数据文件的修改时间
+ *       （NFS 主机时间）自动校准系统时间，之后再重启即不再触发。
+ * 参数：const char *argv0 —— 程序自身路径（取可执行文件 mtime）；
+ *       const char *data_dir —— 数据目录（取目录内关键文件的 mtime）。
+ * 返回值：无（void）。
+ * 核心逻辑：
+ *   1) 当前时间 >= 2024-01-01（1704067200）直接返回；
+ *   2) 在 argv0、/root/gtmt 与数据目录 5 个关键文件中取最大 mtime；
+ *   3) 若最大 mtime 仍早于 2024-01-01 则放弃（找不到可信时间）；
+ *   4) settimeofday() 写入并打印校准日志。
+ * 注意：settimeofday 失败（无权限）时静默保持原时间，不阻断启动；
+ *       该兜底只在时间明显异常时触发，不影响正常的网络对时。
+ * ------------------------------------------------------------------ */
+static void fix_clock_if_needed(const char *argv0, const char *data_dir)
+{
+    static const char *names[] = { "config.ini", "records.csv", "events.csv",
+                                   "history_path.txt", "settings.txt", NULL };
+    char path[600];
+    struct stat st;
+    time_t now = time(NULL);
+    time_t best = 0;
+    time_t mt;
+    int i;
+
+    if (now >= (time_t)1704067200) {
+        return;                         /* 2024-01-01 之后视为正常 */
+    }
+    if (argv0 && stat(argv0, &st) == 0 && st.st_mtime > best) {
+        best = st.st_mtime;
+    }
+    if (stat("/root/gtmt", &st) == 0 && st.st_mtime > best) {
+        best = st.st_mtime;
+    }
+    for (i = 0; names[i]; i++) {
+        snprintf(path, sizeof(path), "%s/%s", data_dir ? data_dir : "data", names[i]);
+        if (stat(path, &st) == 0 && st.st_mtime > best) {
+            best = st.st_mtime;
+        }
+    }
+    if (best < (time_t)1704067200) {
+        return;                         /* 找不到可信时间, 保持不变 */
+    }
+    mt = best;
+    {
+        struct timeval tv;
+
+        tv.tv_sec = mt;
+        tv.tv_usec = 0;
+        if (settimeofday(&tv, NULL) != 0) {
+            return;
+        }
+    }
+    {
+        char tbuf[32];
+        struct tm g;
+        time_t t = time(NULL);
+
+        if (localtime_r(&t, &g) &&
+            strftime(tbuf, sizeof(tbuf), "%Y-%m-%d %H:%M:%S", &g) > 0) {
+            log_line("[系统] 检测到系统时间异常(2015/未校准), 已按文件修改时间自动校准为 %s", tbuf);
+        }
+    }
+}
+
+/* ------------------------------------------------------------------
+ * clock_tcp_connect —— 带超时的 TCP 连接（仅用于启动 HTTP 对时）
+ * 功能：以非阻塞 connect + select 在 timeout_ms 内连接指定 IPv4 地址与端口。
+ * 参数：const char *ip —— 目标 IPv4 点分十进制地址；
+ *       int port —— 目标端口；
+ *       int timeout_ms —— 连接超时毫秒数。
+ * 返回值：int —— 成功返回已恢复阻塞模式的套接字描述符（>=0）；失败返回 -1。
+ * 核心逻辑：
+ *   1) socket(AF_INET, SOCK_STREAM) 创建套接字；
+ *   2) fcntl 置 O_NONBLOCK 后 connect，若立即成功则跳过等待；
+ *   3) 返回 EINPROGRESS 时用 select 等可写，超时或错误即关闭返回 -1；
+ *   4) 可写后用 getsockopt(SO_ERROR) 确认连接结果，再恢复原阻塞标志。
+ * 注意：仅支持 IPv4；任何失败路径都会关闭已创建的描述符，调用方无需清理。
+ * ------------------------------------------------------------------ */
+static int clock_tcp_connect(const char *ip, int port, int timeout_ms)
+{
+    struct sockaddr_in addr;
+    struct timeval tv;
+    fd_set wfds;
+    int fd;
+    int flags;
+    int err = 0;
+    socklen_t elen = sizeof(err);
+    int rc;
+
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        return -1;
+    }
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)port);
+    if (inet_pton(AF_INET, ip, &addr.sin_addr) != 1) {
+        close(fd);
+        return -1;
+    }
+    flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0) {
+        close(fd);
+        return -1;
+    }
+    if (fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+        close(fd);
+        return -1;
+    }
+    rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+    if (rc < 0 && errno != EINPROGRESS) {
+        close(fd);
+        return -1;
+    }
+    if (rc < 0) {
+        FD_ZERO(&wfds);
+        FD_SET(fd, &wfds);
+        tv.tv_sec = timeout_ms / 1000;
+        tv.tv_usec = (timeout_ms % 1000) * 1000;
+        rc = select(fd + 1, NULL, &wfds, NULL, &tv);
+        if (rc <= 0 || !FD_ISSET(fd, &wfds)) {
+            close(fd);
+            return -1;
+        }
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &elen) != 0 || err != 0) {
+            close(fd);
+            return -1;
+        }
+    }
+    if (fcntl(fd, F_SETFL, flags) < 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+/* ------------------------------------------------------------------
+ * sync_clock_from_http —— 开机联网校时
+ * 功能：向平台 80 端口发送 HTTP HEAD，解析响应头 Date(GMT) 设置系统时间，
+ *       解决板子无 RTC 重启回 2015 / 人为设错时间 / 走时偏快等问题。
+ * 参数：const char *ip —— 平台 IPv4 地址（来自配置 server_ip）。
+ * 返回值：无（void）。
+ * 核心逻辑：
+ *   1) 连接 ip:80（1500ms 超时），发送 HEAD / HTTP/1.0 请求；
+ *   2) 设置 1500ms 接收超时，累计读响应直到空行或出现 GMT；
+ *   3) 解析 "Date: Sat, 26 Dec 2026 06:26:29 GMT" 的日期时间字段；
+ *   4) 校验月份/日期/年份(2024~2100)/时分秒范围，换算成 UTC 时间戳；
+ *   5) 与当前时间偏差 >= 5 秒才 settimeofday，并打印偏差日志。
+ * 注意：平台不可达或响应不含合法 Date 时不做任何修改，保留当前时间；
+ *       设环境变量 NO_NET_TIMESYNC=1 可在调用方跳过本函数；
+ *       时间换算复用 util.c 的 time_from_utc_fields()，不重复实现历法算法。
+ * ------------------------------------------------------------------ */
+static void sync_clock_from_http(const char *ip)
+{
+    static const char *mon[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                 "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+    char req[160];
+    char buf[1024];
+    char wday[8];
+    char monstr[8];
+    int fd;
+    int n;
+    int total = 0;
+    int i;
+    int mo = -1;
+    int day, year, hh, mm, ss;
+    time_t now = time(NULL);
+    time_t newt;
+    char *hdr;
+
+    if (!ip || !*ip) {
+        return;
+    }
+    fd = clock_tcp_connect(ip, 80, 1500);
+    if (fd < 0) {
+        return;
+    }
+    snprintf(req, sizeof(req),
+             "HEAD / HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n", ip);
+    if (send(fd, req, strlen(req), 0) != (ssize_t)strlen(req)) {
+        close(fd);
+        return;
+    }
+    {
+        struct timeval rtv;
+
+        rtv.tv_sec = 1;
+        rtv.tv_usec = 500000;
+        (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
+    }
+    while (total < (int)sizeof(buf) - 1) {
+        n = (int)recv(fd, buf + total, sizeof(buf) - 1 - (size_t)total, 0);
+        if (n <= 0) {
+            break;
+        }
+        total += n;
+        buf[total] = '\0';
+        if (strstr(buf, "\r\n\r\n") || strstr(buf, "GMT")) {
+            break;
+        }
+    }
+    close(fd);
+    buf[total] = '\0';
+    hdr = strstr(buf, "Date: ");
+    if (!hdr) {
+        return;
+    }
+    hdr += 6;   /* 形如: Sat, 26 Dec 2026 06:26:29 GMT */
+    if (sscanf(hdr, "%7s %d %7s %d %d:%d:%d",
+               wday, &day, monstr, &year, &hh, &mm, &ss) != 7) {
+        return;
+    }
+    for (i = 0; i < 12; i++) {
+        if (!strcmp(monstr, mon[i])) {
+            mo = i + 1;
+            break;
+        }
+    }
+    if (mo < 1 || day < 1 || day > 31 || year < 2024 || year > 2100 ||
+        hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 60) {
+        return;
+    }
+    newt = time_from_utc_fields(year, mo, day, hh, mm, ss);
+    if (newt <= (time_t)1704067200) {
+        return;
+    }
+    if (newt > now - 5 && newt < now + 5) {
+        return;                         /* 偏差很小不折腾 */
+    }
+    {
+        struct timeval tv;
+        long diff = (long)(newt - now);
+
+        tv.tv_sec = newt;
+        tv.tv_usec = 0;
+        if (settimeofday(&tv, NULL) == 0) {
+            char tb[32] = "";
+            struct tm g;
+
+            if (localtime_r(&newt, &g)) {
+                strftime(tb, sizeof(tb), "%Y-%m-%d %H:%M:%S", &g);
+            }
+            log_line("[系统] 已通过网络对时校准系统时间(偏差 %ld 秒), 当前: %s", diff, tb);
+        }
+    }
+}
+
 /* 解析命令行参数并完成"配置 -> 存储 -> 状态"的启动链。
  * 参数：argc/argv —— 主函数入参。
  * 返回值：0 可以继续启动；1 已经处理完毕应直接退出（--version/--help/--selftest）；
@@ -250,17 +512,27 @@ static int bootstrap(int argc, char **argv)
         }
     }
 
+    /* 开发板无 RTC：系统时间明显异常时先用文件修改时间兜底校准 */
+    fix_clock_if_needed(argv[0], data_dir);
+
     if (selftest) {
         /* 自检需要手机号/终端 ID 的默认 BCD，因此先装载出厂默认配置，
          * 但不创建数据目录、不碰硬件，保证 --selftest 可在任何环境执行。 */
+        int ok;
+
         config_set_defaults();
-        printf("协议自检: %s\n", proto_selftest() ? "通过" : "失败");
-        return 1;
+        ok = proto_selftest();
+        printf("协议自检: %s\n", ok ? "通过" : "失败");
+        return ok ? 1 : -1;
     }
 
     if (!config_load(data_dir, host, port)) {
         fprintf(stderr, "GTMT: 装载配置失败\n");
         return -1;
+    }
+    /* 联网对时：以平台 HTTP Date 为准；NO_NET_TIMESYNC=1 可临时跳过 */
+    if (!getenv("NO_NET_TIMESYNC")) {
+        sync_clock_from_http(g_cfg.server_ip);
     }
     if (store_init(g_cfg.data_dir) != 0) {
         fprintf(stderr, "GTMT: 初始化本地存储失败: %s\n", g_cfg.data_dir);

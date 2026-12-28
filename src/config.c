@@ -53,7 +53,7 @@ void config_set_defaults(void)
     g_cfg.report_interval    = 10;      /* 位置上报周期：10 秒 */
     g_cfg.heartbeat_interval = 30;      /* 心跳周期：30 秒 */
     g_cfg.record_interval    = 5;       /* 本地记录采样：5 秒 */
-    g_cfg.door_hint_sec      = 10;      /* 箱门持续开启 60 秒提示一次 */
+    g_cfg.door_hint_sec      = 10;      /* 箱门持续开启 10 秒触发本机开门超时报警 */
     g_cfg.ui_idle_sec        = 10;      /* 无按键 10 秒进入自动轮播 */
     g_cfg.ui_cycle_sec       = 3;       /* 轮播每页停留 3 秒 */
     g_cfg.offline_max        = 2000;    /* 离线缓存最多 2000 帧 */

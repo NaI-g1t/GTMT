@@ -109,6 +109,7 @@ typedef struct {
     int      fan_on;            /* 风扇实际输出：1 开，0 关 */
     int      fan_remote;        /* 平台遥控：FAN_REMOTE_AUTO/OFF/ON */
     int      remote_door_alarm; /* 平台 0x8811 开门报警：1 报警中，0 无 */
+    int      local_door_alarm;  /* 本机兜底：箱门持续开启超过 door_hint_sec 秒自动报警 */
     int      work_status;       /* 平台 0x8818 作业状态：WORK_STATUS_* */
     int      buzzer_on;         /* 蜂鸣器实际输出：1 鸣响，0 停止 */
 
@@ -116,7 +117,7 @@ typedef struct {
     int      temp_high;         /* 超上限：1 是，0 否 */
     int      temp_low;          /* 超下限：1 是，0 否 */
     int      temp_alarm;        /* 温度越界：1 是，0 否 */
-    int      alarm_active;      /* 综合报警：温度越界 / 平台开门 / 作业状态 */
+    int      alarm_active;      /* 综合报警：温度越界 / 平台或本机开门报警 / 作业状态 */
     uint32_t alarm_bits;        /* 报警标志字，ALARM_BIT_* */
     uint32_t status_bits;       /* 状态位字，STATUS_BIT_* */
     int      force_report;      /* 状态变化立即补报标志：1 需补报 */

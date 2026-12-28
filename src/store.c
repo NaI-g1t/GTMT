@@ -6,7 +6,7 @@
  *   batches.csv        批次表，10 列
  *   records.csv        运输记录表，19 列
  *   events.csv         事件表，5 列
- *   offline_queue.txt  离线帧队列，每行一帧的十六进制文本，先进先出
+ *   offline_frames.txt 离线帧队列，每行一帧的十六进制文本，先进先出
  *   settings.txt       key=value 运行期参数（upper/lower/phone）
  *   status.json        运行态快照，供上位机管理台轮询
  *   exports/           导出目录（仅供人工使用，导出路径由调用者决定）
@@ -39,7 +39,7 @@
 #define F_BATCHES  "batches.csv"
 #define F_RECORDS  "records.csv"
 #define F_EVENTS   "events.csv"
-#define F_OFFLINE  "offline_queue.txt"
+#define F_OFFLINE  "offline_frames.txt"
 #define F_SETTINGS "settings.txt"
 #define F_STATUS   "status.json"
 
@@ -436,7 +436,7 @@ void store_write_status(const SysStatus *s)
         "  \"temp_c\": %s, \"temp_valid\": %d, \"temp_upper_c\": %s, \"temp_lower_c\": %s,\n"
         "  \"temp_alarm\": %d, \"temp_high\": %d, \"temp_low\": %d,\n"
         "  \"door_open\": %d, \"fan_on\": %d, \"buzzer_on\": %d, \"alarm_active\": %d,\n"
-        "  \"remote_door_alarm\": %d, \"work_status\": %d, \"fan_remote\": %d,\n"
+        "  \"remote_door_alarm\": %d, \"local_door_alarm\": %d, \"work_status\": %d, \"fan_remote\": %d,\n"
         "  \"alarm_bits\": \"0x%08X\", \"status_bits\": \"0x%08X\",\n"
         "  \"gps_ok\": %d, \"lat\": %.6f, \"lon\": %.6f, \"alt_m\": %d, \"speed_kph\": %.1f,\n"
         "  \"sats\": %d, \"net_ok\": %d, \"mileage_dm\": %u,\n"
@@ -446,7 +446,7 @@ void store_write_status(const SysStatus *s)
         APP_NAME, APP_VERSION, tbuf, tj, s->temp_valid, up, lo,
         s->temp_alarm, s->temp_high, s->temp_low,
         s->door_open, s->fan_on, s->buzzer_on, s->alarm_active,
-        s->remote_door_alarm, s->work_status, s->fan_remote,
+        s->remote_door_alarm, s->local_door_alarm, s->work_status, s->fan_remote,
         (unsigned)s->alarm_bits, (unsigned)s->status_bits,
         s->gps_ok, s->lat, s->lon, s->alt_m, s->speed_kph,
         s->sats, s->net_ok, (unsigned)s->mileage_dm,
@@ -754,25 +754,23 @@ static int samples_mark_status_locked(const char *batch, const char *from1,
     store_path_of(F_SAMPLES, sp, sizeof(sp));
     if (!csv_load(sp, &samples)) return 0;
     for (i = 0; i < samples.n; i++) {
-        char *sf[12];
         char *sc = strdup(samples.rows[i]);
         Sample s;
 
         if (!sc) continue;
-        if (csv_split(sc, sf, 12) >= 10) {
-            sample_parse_row(sc, &s);
-            if (!strcmp(s.batch, batch) &&
-                (!strcmp(s.status, from1) || (from2 && !strcmp(s.status, from2)))) {
-                char newrow[768];
-                char *newdup;
-                copy_field(s.status, sizeof(s.status), to);
-                sample_format_row(&s, newrow, sizeof(newrow));
-                newdup = strdup(newrow);
-                if (newdup) {
-                    free(samples.rows[i]);
-                    samples.rows[i] = newdup;
-                    changed++;
-                }
+        /* sample_parse_row() 会就地切分 sc，只调用一次；字段不足时 s.id 为空串 */
+        sample_parse_row(sc, &s);
+        if (s.id[0] && !strcmp(s.batch, batch) &&
+            (!strcmp(s.status, from1) || (from2 && !strcmp(s.status, from2)))) {
+            char newrow[768];
+            char *newdup;
+            copy_field(s.status, sizeof(s.status), to);
+            sample_format_row(&s, newrow, sizeof(newrow));
+            newdup = strdup(newrow);
+            if (newdup) {
+                free(samples.rows[i]);
+                samples.rows[i] = newdup;
+                changed++;
             }
         }
         free(sc);

@@ -51,11 +51,11 @@ static int s_last_door = -1;
 /* 上一次采样时的平台开门报警（0x8811）：1 报警，0 无，-1 表示尚无历史。 */
 static int s_last_remote = -1;
 
+/* 上一次采样时的本机门开超时报警：1 报警，0 无，-1 表示尚无历史。 */
+static int s_last_local = -1;
+
 /* 上一次采样时的平台作业状态（0x8818）：-1 表示尚无历史。 */
 static int s_last_work = -1;
-
-/* 本次开门是否已经提示过"持续开启"：1 已提示，0 未提示（门开/门关时复位）。 */
-static int s_door_hint_done = 0;
 
 /* 是否已执行过首轮采集：1 已执行（启动日志与 startup_done 只做一次），0 未执行。 */
 static int s_first_sample = 1;
@@ -162,8 +162,8 @@ int sensor_init(void)
     s_last_temp_alarm = -1;
     s_last_door = -1;
     s_last_remote = -1;
+    s_last_local = -1;
     s_last_work = -1;
-    s_door_hint_done = 0;
     s_first_sample = 1;
     s_have_prev = 0;
     s_prev_lat = 0.0;
@@ -195,12 +195,13 @@ int sensor_init(void)
  *   1) 锁外读硬件（日志打印在锁外，避免持锁 I/O）；
  *   2) 持锁写采样值；GPS 有效时先做跳点过滤再累计里程；
  *   3) 持锁用 temp_valid/temp_centi 与阈值算 temp_high/temp_low/temp_alarm，
- *      箱门关闭时自动解除 remote_door_alarm，算出风扇/蜂鸣器期望值与
- *      alarm_bits/status_bits、alarm_active、门开启起始时刻、now_ms；
+ *      箱门关闭时自动解除 remote_door_alarm/local_door_alarm，门开超时置
+ *      local_door_alarm，算出风扇/蜂鸣器期望值与 alarm_bits/status_bits、
+ *      alarm_active、门开启起始时刻、now_ms；
  *   4) 持锁按上次记忆判断状态翻转并置 force_report（温度报警、门、
- *      平台开门报警、作业状态四类；风扇翻转由 fan_ctrl 负责）；
+ *      平台/本机开门报警、作业状态五类；风扇翻转由 fan_ctrl 负责）；
  *   5) 持锁算出各边沿事件标志后整体复制快照并解锁；
- *   6) 锁外依次输出启动日志、温度/门/平台报警/作业状态事件与门持续开启提示；
+ *   6) 锁外依次输出启动日志、温度/门/本机与平台开门报警/作业状态事件；
  *   7) 锁外按 record_interval 追加记录（离线带 offline=1），
  *      按 STATUS_JSON_PERIOD_MS 写 status.json。
  * 注意：
@@ -226,6 +227,7 @@ int sensor_update(void)
     int buzzer_now;
     int fan_now;
     int remote_after;
+    int local_after;
     int work_after;
     int door_after;
     int ev_temp_high;
@@ -235,6 +237,8 @@ int sensor_update(void)
     int ev_door_close;
     int ev_remote_on;
     int ev_remote_off;
+    int ev_local_on;
+    int ev_local_off;
     int ev_work;
     int ev_work_clear;
     int thr_upper;
@@ -296,15 +300,34 @@ int sensor_update(void)
     temp_low_now = temp_valid_now && g_sys_status.temp_centi < thr_lower;
     temp_alarm_now = temp_high_now || temp_low_now;
 
-    /* 箱门关闭后自动解除平台下发的开门报警（0x8811） */
-    if (!door_now && g_sys_status.remote_door_alarm) {
-        g_sys_status.remote_door_alarm = 0;
+    /* 箱门关闭后自动解除平台/本机开门报警；门开启时记录本次起始时刻 */
+    if (!door_now) {
+        if (g_sys_status.remote_door_alarm) {
+            g_sys_status.remote_door_alarm = 0;
+        }
+        if (g_sys_status.local_door_alarm) {
+            g_sys_status.local_door_alarm = 0;
+        }
+        g_sys_status.door_open_since_ms = 0;
+    } else if (g_sys_status.door_open_since_ms == 0) {
+        g_sys_status.door_open_since_ms = (int64_t)now_ms;
+    }
+
+    /* 本机兜底：门持续开启达到 door_hint_sec 秒即触发本机开门报警（蜂鸣器），
+     * 关门解除；平台已下发 0x8811 时不再重复置本机标志，与原实现一致。 */
+    if (door_now && g_cfg.door_hint_sec > 0 && !g_sys_status.local_door_alarm &&
+        !g_sys_status.remote_door_alarm && g_sys_status.door_open_since_ms > 0 &&
+        now_ms - (uint64_t)g_sys_status.door_open_since_ms >=
+            (uint64_t)g_cfg.door_hint_sec * 1000u) {
+        g_sys_status.local_door_alarm = 1;
+        g_sys_status.force_report = 1;
     }
 
     /* 风扇/蜂鸣器期望值：与 fan_ctrl、alarm 使用的公式完全一致，
      * 这里只用于算 STATUS_BIT_FAN_ON / ALARM_BIT_BUZZER，不驱动硬件。 */
     fan_now = temp_alarm_now || (g_sys_status.fan_remote == FAN_REMOTE_ON);
     buzzer_now = temp_alarm_now || g_sys_status.remote_door_alarm ||
+                 g_sys_status.local_door_alarm ||
                  (g_sys_status.work_status != WORK_STATUS_NONE);
 
     g_sys_status.temp_high = temp_high_now;
@@ -340,12 +363,6 @@ int sensor_update(void)
         g_sys_status.status_bits = status;
     }
 
-    if (door_now && s_last_door == 0) {
-        g_sys_status.door_open_since_ms = (int64_t)now_ms;
-    }
-    if (!door_now) {
-        g_sys_status.door_open_since_ms = 0;
-    }
     g_sys_status.now_ms = (int64_t)now_ms;
 
     /* ---- 4) 状态变化 -> 立即补报（协议要求状态改变立即上报） ---- */
@@ -358,6 +375,9 @@ int sensor_update(void)
     if (s_last_remote != -1 && g_sys_status.remote_door_alarm != s_last_remote) {
         g_sys_status.force_report = 1;
     }
+    if (s_last_local != -1 && g_sys_status.local_door_alarm != s_last_local) {
+        g_sys_status.force_report = 1;
+    }
     if (s_last_work != -1 && g_sys_status.work_status != s_last_work) {
         g_sys_status.force_report = 1;
     }
@@ -368,13 +388,16 @@ int sensor_update(void)
     ev_temp_ok = (!temp_alarm_now && s_last_temp_alarm == 1);
     ev_door_open = (door_now && s_last_door == 0);
     ev_door_close = (!door_now && s_last_door == 1);
-    ev_remote_on = (g_sys_status.remote_door_alarm && s_last_remote == 0);
+    ev_remote_on = (g_sys_status.remote_door_alarm && s_last_remote != 1);
     ev_remote_off = (!g_sys_status.remote_door_alarm && s_last_remote == 1);
+    ev_local_on = (g_sys_status.local_door_alarm && s_last_local != 1);
+    ev_local_off = (!g_sys_status.local_door_alarm && s_last_local == 1);
     ev_work = (g_sys_status.work_status != WORK_STATUS_NONE &&
                g_sys_status.work_status != s_last_work);
     ev_work_clear = (g_sys_status.work_status == WORK_STATUS_NONE && s_last_work > 0);
     door_after = g_sys_status.door_open;
     remote_after = g_sys_status.remote_door_alarm;
+    local_after = g_sys_status.local_door_alarm;
     work_after = g_sys_status.work_status;
     s = g_sys_status;
     GTMT_STATUS_UNLOCK();
@@ -414,24 +437,22 @@ int sensor_update(void)
     if (ev_door_open) {
         log_line("[提示] 样品箱门已开启 (状态位 bit22=1)，关闭后自动恢复");
         store_event("INFO", "DOOR", "DOOR_OPEN", "样品箱门开启");
-        s_door_hint_done = 0;
     } else if (ev_door_close) {
         log_line("[提示] 样品箱门已关闭 (状态位 bit22=0)%s",
-                 (s_last_remote == 1 && !remote_after) ? "，平台开门报警自动解除" : "");
+                 (s_last_remote == 1 || s_last_local == 1) ? "，开门报警自动解除" : "");
         store_event("INFO", "DOOR", "DOOR_CLOSE", "样品箱门关闭%s",
-                    (s_last_remote == 1 && !remote_after) ? ", 平台开门报警解除" : "");
-        s_door_hint_done = 0;
+                    (s_last_remote == 1 || s_last_local == 1) ? ", 开门报警解除" : "");
     }
 
-    /* ---- 箱门持续开启提示（每轮开门只提示一次） ---- */
-    if (door_after && g_cfg.door_hint_sec > 0 && !s_door_hint_done && !remote_after &&
-        s.door_open_since_ms > 0 &&
-        (now_ms - (uint64_t)s.door_open_since_ms) >= (uint64_t)g_cfg.door_hint_sec * 1000u) {
-        s_door_hint_done = 1;
-        log_line("[提示] 样品箱门已持续开启 %d 秒，请尽快关闭 (平台将下发 0x8811 声光报警)",
+    /* ---- 本机开门超时报警（门持续开启超过 door_hint_sec 秒）开 / 关 ---- */
+    if (ev_local_on) {
+        log_line("[告警] 样品箱门已持续开启 %d 秒：本机蜂鸣器报警，关闭箱门后自动解除",
                  g_cfg.door_hint_sec);
-        store_event("WARN", "DOOR", "DOOR_LONG_OPEN", "样品箱门持续开启超过 %d 秒",
+        store_event("ALARM", "DOOR", "DOOR_LOCAL_ALARM", "门持续开启 %d 秒，本机触发开门报警",
                     g_cfg.door_hint_sec);
+    } else if (ev_local_off) {
+        log_line("[恢复] 样品箱门已关闭，本机开门报警解除");
+        store_event("INFO", "DOOR", "DOOR_LOCAL_ALARM_OFF", "门关闭，本机开门报警解除");
     }
 
     /* ---- 平台开门报警（0x8811）开 / 关 ---- */
@@ -458,6 +479,7 @@ int sensor_update(void)
     s_last_temp_alarm = temp_alarm_now;
     s_last_door = door_after;
     s_last_remote = remote_after;
+    s_last_local = local_after;
     s_last_work = work_after;
 
     /* ---- 7) 本地运输记录（离线期间标注 offline=1） ---- */

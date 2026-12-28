@@ -145,6 +145,7 @@ void command_print_help(void)
 " [基础]\n"
 "  ? | help                         显示本帮助\n"
 "  info                             查看传感器/执行器/网络/批次/上报统计\n"
+"  th <上限> <下限>                 本地设置温度上下限(℃), 例: th 38 -6 (保存并立即生效)\n"
 "  uppath [路径文件]                上传历史轨迹坐标(默认 data/history_path.txt; 可只写文件名)\n"
 "  quit | exit                      退出程序\n"
 " [样品信息登记]\n"
@@ -210,8 +211,9 @@ static void cmd_info(void)
     printf(" 温度  : %s%s ℃  (阈值 %s ~ %s ℃, %s)\n",
            tstr, s.temp_valid ? "" : "(无效)", lo, up,
            !s.temp_valid ? "无有效数据" : (s.temp_alarm ? (s.temp_high ? "超上限!" : "超下限!") : "正常"));
-    printf(" 箱门  : %s%s\n", s.door_open ? "开启" : "关闭",
-           s.remote_door_alarm ? "  [平台开门报警中: 蜂鸣器响, 关闭箱门解除]" : "");
+    printf(" 箱门  : %s%s%s\n", s.door_open ? "开启" : "关闭",
+           s.remote_door_alarm ? "  [平台开门报警中: 蜂鸣器响, 关闭箱门解除]" : "",
+           s.local_door_alarm ? "  [本机门开超时报警中: 蜂鸣器响, 关闭箱门解除]" : "");
     printf(" 风扇  : %s  (%s)   蜂鸣器: %s\n", s.fan_on ? "开" : "关",
            s.temp_alarm ? "温度越界联动" : (s.fan_remote == 1 ? "平台0x8812遥控" : "关闭/自动待命"),
            s.buzzer_on ? "报警中" : "关");
@@ -756,6 +758,54 @@ static void cmd_export(int argc, char **argv)
 }
 
 /* =====================================================================
+ * 本地温度阈值设置
+ * ===================================================================== */
+
+/* 功能：本地设置温度上下限（单位 ℃，保存到 settings.txt 并立即生效）。
+ * 参数：argc —— int，参数个数；argv —— char *[]，argv[1]=上限，argv[2]=下限。
+ * 返回值：无（结果直接打印到标准输出）。
+ * 核心逻辑：
+ *   1) 参数不足时打印用法并返回；
+ *   2) temp_parse 解析上下限，格式非法直接报错；
+ *   3) 校验 -40.00 <= 下限 < 上限 <= 100.00（1/100℃ 单位即 lo>=-4000、up<=10000）；
+ *   4) 加锁更新 g_sys_status.temp_upper/temp_lower 并置 force_report=1；
+ *   5) 取状态快照后用 store_settings_save 持久化（保留当前报警电话）；
+ *   6) 打印并记 TEMP_SET_LOCAL 事件。
+ * 注意事项：本命令只改终端本地阈值，不会向平台回送 0x0019；
+ *           非法输入不改动任何状态；阈值越界判定与平台 0x8819 下发保持一致。
+ */
+static void cmd_th(int argc, char **argv)
+{
+    int up, lo;
+    char us[16], ls[16];
+    SysStatus s;
+
+    if (argc < 3) {
+        printf("用法: th <上限℃> <下限℃>   例如: th 38 -6\n");
+        return;
+    }
+    if (!temp_parse(argv[1], &up) || !temp_parse(argv[2], &lo)) {
+        printf("[错误] 温度格式不正确 (示例: 38 或 -6)\n");
+        return;
+    }
+    if (!(up > lo) || up > 10000 || lo < -4000) {
+        printf("[错误] 阈值非法: 需满足 -40.00 <= 下限 < 上限 <= 100.00 ℃\n");
+        return;
+    }
+    GTMT_STATUS_LOCK();
+    g_sys_status.temp_upper = up;
+    g_sys_status.temp_lower = lo;
+    g_sys_status.force_report = 1;
+    GTMT_STATUS_UNLOCK();
+    status_snapshot(&s);
+    store_settings_save(up, lo, s.phone);
+    temp_to_str(up, us, sizeof(us));
+    temp_to_str(lo, ls, sizeof(ls));
+    log_line("[设置] 温度上下限已改为: 下限 %s℃ ~ 上限 %s℃ (已保存并立即生效)", ls, us);
+    store_event("INFO", "SETTING", "TEMP_SET_LOCAL", "本地设置阈值 %s~%s℃", ls, us);
+}
+
+/* =====================================================================
  * 历史轨迹上传
  * ===================================================================== */
 
@@ -850,6 +900,7 @@ int command_execute(const char *line)
 
     if (!strcmp(args[0], "help") || !strcmp(args[0], "?")) command_print_help();
     else if (!strcmp(args[0], "info") || !strcmp(args[0], "status")) cmd_info();
+    else if (!strcmp(args[0], "th") || !strcmp(args[0], "threshold")) cmd_th(n, args);
     else if (!strcmp(args[0], "uppath")) cmd_uppath(n, args);
     else if (!strcmp(args[0], "sample")) cmd_sample(n, args);
     else if (!strcmp(args[0], "batch")) cmd_batch(n, args);

@@ -26,7 +26,7 @@ typedef struct {
     int  report_interval;       /* 位置上报周期（秒） */
     int  heartbeat_interval;    /* 心跳周期（秒） */
     int  record_interval;       /* 本地运输记录采样周期（秒） */
-    int  door_hint_sec;         /* 箱门持续开启提示阈值（秒），0 表示不提示 */
+    int  door_hint_sec;         /* 箱门持续开启超时报警阈值（秒），0 表示不触发本机报警 */
     int  ui_idle_sec;           /* 无按键自动进入轮播的等待时间（秒） */
     int  ui_cycle_sec;          /* 轮播每页停留时间（秒） */
     int  offline_max;           /* 离线缓存最大帧数 */

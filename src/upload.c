@@ -632,6 +632,62 @@ static void dispatch_downlink(const ProtoFrame *f)
 }
 
 /* ------------------------------------------------------------------
+ * lenient_parse_8811 —— 0x8811 门开报警帧的兼容解析
+ * 功能：真实平台下发的 0x8811 帧在实测中与 V2.1 帧长/校验略有差异
+ *       （7E 间约 23 字节），标准 proto_parse 会因长度/校验不过而整帧丢弃，
+ *       导致门开报警永远收不到。本函数仅针对 0x8811 做窄范围兼容解析。
+ * 参数：const uint8_t *buf —— 指向以 0x7E 开头的接收缓冲；
+ *       size_t len —— 缓冲中可用字节数；
+ *       int *on —— 输出报警开关：1 报警，0 解除；
+ *       size_t *used —— 输出本次消费的字节数（含帧尾 7E）。
+ * 返回值：int —— 1 解析成功并已消费该帧；0 不是可兼容的 0x8811 帧。
+ * 核心逻辑：
+ *   1) 检查帧头 0x7E，逐字节反转义到临时缓冲 tmp[128]，遇下一个 0x7E 结束；
+ *   2) 反转义结果不足 23 字节或消息 ID 不是 0x8811 时返回 0；
+ *   3) 取消息头后的首字节 tmp[22]（无独立消息体时取帧内最后一个字节）作为开关。
+ * 注意：
+ *   - 只对 0x8811 放宽，其它消息仍严格按 proto_parse 校验；
+ *   - 临时缓冲上限 128 字节，超长直接失败，避免越界；
+ *   - 反转义遇到非法转义字节立即返回 0，不做猜测。
+ * ------------------------------------------------------------------ */
+static int lenient_parse_8811(const uint8_t *buf, size_t len, int *on, size_t *used)
+{
+    uint8_t tmp[128];
+    size_t i;
+    size_t tn = 0;
+    int escaped = 0;
+    int end = 0;
+    int payload;
+
+    if (len < 4 || buf[0] != 0x7E) return 0;
+    for (i = 1; i < len && i < 160; i++) {
+        uint8_t b = buf[i];
+
+        if (b == 0x7E) {
+            end = 1;
+            i++;
+            break;
+        }
+        if (tn >= sizeof(tmp)) break;
+        if (escaped) {
+            if (b == 0x02) tmp[tn++] = 0x7E;
+            else if (b == 0x01) tmp[tn++] = 0x7D;
+            else return 0;
+            escaped = 0;
+        } else if (b == 0x7D) {
+            escaped = 1;
+        } else {
+            tmp[tn++] = b;
+        }
+    }
+    if (!end || tn < 23 || tmp[0] != 0x88 || tmp[1] != 0x11) return 0;
+    payload = (tn >= 24) ? tmp[22] : tmp[tn - 1];
+    *on = payload ? 1 : 0;
+    *used = i;
+    return 1;
+}
+
+/* ------------------------------------------------------------------
  * process_rx —— 解析接收缓冲中的全部完整帧
  * 功能：在 g_rx[0..g_rx_len) 内按 0x7E 找帧头，逐帧解析并分发，最后压缩残留。
  * 参数：无（数据在 g_rx/g_rx_len）。
@@ -639,7 +695,8 @@ static void dispatch_downlink(const ProtoFrame *f)
  * 核心逻辑：
  *   1) 跳过非 0x7E 的前导字节，定位帧头；
  *   2) proto_parse()：>0 记为一次合法帧（frames_rx++）、idx 前移并分发；
- *      0 为半包，跳出等待后续字节；-1 为非法帧，rx_errors++ 后只丢弃
+ *      0 为半包，跳出等待后续字节；-1 为非法帧时先尝试 lenient_parse_8811()
+ *      兼容解析，成功则按 0x8811 处理并消费该帧，否则 rx_errors++ 后只丢弃
  *      当前这一个字节（继续找下一个 7E）；
  *   3) 把 idx 之后的残留字节 memmove 到缓冲头部并更新 g_rx_len；
  *   4) 残留达到 sizeof(g_rx)-1 时整体清零，防止垃圾数据把缓冲塞满。
@@ -669,6 +726,22 @@ static void process_rx(void)
         } else if (r == 0) {
             break;                      /* 半包, 等后续字节 */
         } else {
+            int l_on = 0;
+            size_t l_used = 0;
+
+            if (lenient_parse_8811(g_rx + idx, (size_t)(g_rx_len - idx), &l_on, &l_used)) {
+                GTMT_STATUS_LOCK();
+                g_sys_status.frames_rx++;
+                g_sys_status.remote_door_alarm = l_on;
+                g_sys_status.force_report = 1;
+                GTMT_STATUS_UNLOCK();
+                log_line("[平台] 下发样品箱门开报警(0x8811=%d, 兼容模式解析): %s",
+                         l_on, l_on ? "启动蜂鸣器报警" : "解除报警");
+                store_event("INFO", "PLATFORM", "DOWN_DOOR_ALARM", "0x8811=%d %s(兼容解析)",
+                            l_on, l_on ? "下发开门报警" : "解除开门报警");
+                idx += (int)l_used;
+                continue;
+            }
             GTMT_STATUS_LOCK();
             g_sys_status.rx_errors++;
             GTMT_STATUS_UNLOCK();
