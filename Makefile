@@ -5,7 +5,8 @@ TARGET := gtmt
 BUILD_DIR := build
 
 # 头文件统一放在 include/ 下，源码内使用 "board_conf.h"、"driver/drv_temp.h" 形式引用
-CPPFLAGS += -Iinclude
+# _GNU_SOURCE：暴露 pthread_timedjoin_np() 限时 join，避免退出时无限等待卡住
+CPPFLAGS += -Iinclude -D_GNU_SOURCE
 CFLAGS ?= -Wall -Wextra -O2 -g
 CFLAGS += -pthread
 LDFLAGS += -pthread

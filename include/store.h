@@ -92,6 +92,13 @@ int  store_record_append(const SysStatus *s, time_t now, int offline);
 int  store_event(const char *level, const char *source, const char *event,
                  const char *fmt, ...);
 
+/* 追加一条事件日志但不调用 fsync。
+ * 参数：level/source/event/fmt —— 与 store_event() 相同。
+ * 返回值：1 成功，0 失败。
+ * 说明：仅用于退出阶段写 APP_EXIT，避免共享挂载上 fsync 长时间阻塞导致程序无法返回。 */
+int  store_event_nosync(const char *level, const char *source, const char *event,
+                        const char *fmt, ...);
+
 /* 离线帧队列（十六进制文本行，先进先出）。
  * store_offline_push ：1 入队成功，0 队列已满或写失败。
  * store_offline_pop  ：1 弹出一帧（frame/n 为输出，n 传入缓冲长度），0 队列空。

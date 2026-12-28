@@ -859,7 +859,7 @@ int command_init(void)
     char path[CMD_PATH_MAX];
     static const char hist[] =
         "# 历史路径坐标样例: 日期 时间(北京时间) 经度 纬度 高程(m), 列顺序与 path01.txt 一致\n"
-        "# 用于 uppath 命令: 逐点按 0x0200 格式补传历史轨迹; 也兼容 纬度,经度[,速度,方向][,时间] 格式\n"
+        "# 用于 uppath 命令: 逐点按 0x0200 格式补传历史轨迹; 仅接受 日期 时间 经度 纬度 [高程] 格式\n"
         "20261225 090000 114.516638 38.041671 68.5\n"
         "20261225 090010 114.518450 38.042210 69.2\n"
         "20261225 090020 114.520320 38.042760 70.0\n"
@@ -994,8 +994,13 @@ void command_loop(void)
         if (command_execute(line) == 1) break;
     }
 
-    store_event("INFO", "APP", "APP_EXIT", "主程序退出");
+    /* 退出顺序必须先通知业务线程停止，再写退出事件：
+     * 1) 先 app_request_exit()，保证 sensor/upload/alarm 等线程尽快退出循环，
+     *    不再继续争抢 g_store_lock；
+     * 2) APP_EXIT 用 store_event_nosync() 写，不做 fsync，避免共享挂载上
+     *    退出事件刷盘长时间阻塞，导致程序卡在"正在退出..."无法返回 shell。 */
     app_request_exit();
+    store_event_nosync("INFO", "APP", "APP_EXIT", "主程序退出");
 }
 
 /* 功能：退出信号处理入口，把 SIGINT/SIGTERM 转成退出请求。

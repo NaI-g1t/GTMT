@@ -264,13 +264,16 @@ void store_path_of(const char *name, char *out, size_t sz)
     snprintf(out, sz, "%s/%s", g_store_dir, name ? name : "");
 }
 
-/* 功能：向文件尾部追加一整行文本并落盘。
- * 参数：path —— 目标文件；line —— 一整行内容（不含 CRLF）。
+/* 功能：向文件尾部追加一整行文本，并按调用要求决定是否立即刷盘。
+ * 参数：path —— 目标文件；line —— 一整行内容（不含 CRLF）；
+ *       sync —— 是否在关闭前调用 fsync：1 刷盘保证断电不丢，0 只 fflush/fclose。
  * 返回：int —— 1 成功，0 打不开文件。
- * 逻辑：以 "ab" 追加方式打开，写入内容 + CRLF，fflush 后 fsync 保证断电不丢。
+ * 逻辑：以 "ab" 追加方式打开，写入内容 + CRLF，fflush 后按 sync 决定是否 fsync，
+ *       最后 fclose。
  * 注意：调用者必须自己持有 g_store_lock（本函数是加锁后的内部原语）；
- *       写入失败（磁盘满等）不会回滚已写内容。 */
-static int append_line(const char *path, const char *line)
+ *       退出阶段写 APP_EXIT 时 sync 传 0，避免共享挂载上 fsync 长时间阻塞
+ *       导致程序无法返回 shell；写入失败（磁盘满等）不会回滚已写内容。 */
+static int append_line(const char *path, const char *line, int sync)
 {
     FILE *fp = fopen(path, "ab");
 
@@ -278,7 +281,7 @@ static int append_line(const char *path, const char *line)
     fwrite(line, 1, strlen(line), fp);
     fwrite("\r\n", 1, 2, fp);
     fflush(fp);
-    fsync(fileno(fp));
+    if (sync) fsync(fileno(fp));
     fclose(fp);
     return 1;
 }
@@ -493,7 +496,7 @@ int store_record_append(const SysStatus *s, time_t now, int offline)
         s->gps_ok, s->net_ok, offline);
     store_path_of(F_RECORDS, path, sizeof(path));
     pthread_mutex_lock(&g_store_lock);
-    ok = append_line(path, line);
+    ok = append_line(path, line, 1);
     pthread_mutex_unlock(&g_store_lock);
     return ok;
 }
@@ -524,7 +527,39 @@ int store_event(const char *level, const char *source, const char *event,
     snprintf(line, sizeof(line), "%s,%s,%s,%s,%s", tbuf, level, source, event, detail);
     store_path_of(F_EVENTS, path, sizeof(path));
     pthread_mutex_lock(&g_store_lock);
-    ok = append_line(path, line);
+    ok = append_line(path, line, 1);
+    pthread_mutex_unlock(&g_store_lock);
+    return ok;
+}
+
+/* 功能：追加一条事件日志到 events.csv，但不调用 fsync。
+ * 参数：level  —— 级别，INFO / WARN / ALARM；
+ *       source —— 事件源模块名；
+ *       event  —— 事件码；
+ *       fmt    —— printf 风格描述格式串，后可接可变参数。
+ * 返回：int —— 1 成功，0 写失败。
+ * 逻辑：格式化与 store_event() 完全一致，唯一区别是 append_line() 的 sync 传 0。
+ * 边界：用于退出阶段写 APP_EXIT；共享挂载上 fsync 可能长时间阻塞，导致主线程
+ *       无法返回 shell，因此退出事件只做 fwrite/fflush/fclose，不强制刷盘。
+ * 注意：该函数仍会持有 g_store_lock，极端情况下 fopen/fwrite/fclose 仍可能被
+ *       文件系统拖住；但比 fsync 的不可中断等待概率低得多。 */
+int store_event_nosync(const char *level, const char *source, const char *event,
+                       const char *fmt, ...)
+{
+    char path[600], tbuf[32], detail[512], line[768];
+    va_list ap;
+    time_t now = time(NULL);
+    int ok;
+
+    fmt_local_time(now, tbuf, sizeof(tbuf));
+    va_start(ap, fmt);
+    vsnprintf(detail, sizeof(detail), fmt, ap);
+    va_end(ap);
+    sanitize_csv(detail);
+    snprintf(line, sizeof(line), "%s,%s,%s,%s,%s", tbuf, level, source, event, detail);
+    store_path_of(F_EVENTS, path, sizeof(path));
+    pthread_mutex_lock(&g_store_lock);
+    ok = append_line(path, line, 0);
     pthread_mutex_unlock(&g_store_lock);
     return ok;
 }
@@ -585,7 +620,7 @@ int store_offline_push(const uint8_t *frame, size_t n)
     pthread_mutex_lock(&g_store_lock);
     count = offline_count_locked();
     if (count >= g_cfg.offline_max) ok = 0;
-    else ok = append_line(path, hex);
+    else ok = append_line(path, hex, 1);
     pthread_mutex_unlock(&g_store_lock);
     return ok;
 }

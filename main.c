@@ -40,6 +40,12 @@
 
 #define ARRAY_LEN(array) (sizeof(array) / sizeof((array)[0]))
 
+/* join_workers() 限时等待单个线程退出的毫秒数。
+ * 业务线程正常退出延迟上限约为其周期 10/200/200/200/20/30ms，
+ * 5 秒足以覆盖网络/串口有界等待与偶发锁竞争；超过则认为线程被慢速 I/O
+ * 或硬件 ioctl 卡住，不再无限等待，直接返回 shell。 */
+#define JOIN_WAIT_MS        5000
+
 /* 全部业务线程共享的运行状态与其互斥锁；定义处只有 main.c，
  * 其它模块通过 common.h 的 extern 声明与 GTMT_STATUS_LOCK() 访问。 */
 SysStatus g_sys_status;
@@ -168,25 +174,99 @@ static int start_workers(void)
     return 0;
 }
 
-/* 回收全部已创建的线程。
- * 说明：调用前必须已置 g_app_running=0，否则线程不会退出而阻塞在此。 */
-static void join_workers(void)
+/* 功能：等待单个业务线程在限时内退出。
+ * 参数：th   —— pthread_t，目标线程句柄；
+ *       name —— const char *，模块名，仅用于日志输出；
+ *       timeout_ms —— 限时等待毫秒数。
+ * 返回值：int —— 0 线程正常退出；-ETIMEDOUT 超过时限仍未退出。
+ * 核心逻辑：
+ *   1) 用 clock_gettime(CLOCK_REALTIME) 计算 deadline；
+ *   2) 循环调用 pthread_timedjoin_np()，剩余时间不足时缩短超时；
+ *   3) 若线程已退出则返回 0；若 deadline 到达则返回 -ETIMEDOUT。
+ * 边界处理：
+ *   - pthread_timedjoin_np() 返回 EINTR 时继续按剩余时间重试；
+ *   - 该函数是 glibc/Linux 扩展（_GNU_SOURCE），目标平台为 Linux/ARM，符合项目约束；
+ *   - 超时后线程句柄不会被关闭，也不调用 deinit，避免 use-after-close。 */
+static int join_one_timed(pthread_t th, const char *name, int timeout_ms)
+{
+    struct timespec start, deadline, now, remain;
+    long remain_ms;
+    int error;
+
+    if (clock_gettime(CLOCK_REALTIME, &start) != 0) {
+        return pthread_join(th, NULL) == 0 ? 0 : -1;
+    }
+
+    deadline.tv_sec = start.tv_sec + timeout_ms / 1000;
+    deadline.tv_nsec = start.tv_nsec + (timeout_ms % 1000) * 1000000L;
+    if (deadline.tv_nsec >= 1000000000L) {
+        deadline.tv_sec++;
+        deadline.tv_nsec -= 1000000000L;
+    }
+
+    for (;;) {
+        if (clock_gettime(CLOCK_REALTIME, &now) != 0) {
+            remain_ms = 0;
+        } else {
+            remain_ms = (long)(deadline.tv_sec - now.tv_sec) * 1000L
+                      + (deadline.tv_nsec - now.tv_nsec) / 1000000L;
+        }
+        if (remain_ms <= 0) {
+            return -ETIMEDOUT;
+        }
+
+        remain.tv_sec = remain_ms / 1000;
+        remain.tv_nsec = (remain_ms % 1000) * 1000000L;
+        error = pthread_timedjoin_np(th, NULL, &remain);
+        if (error == 0) {
+            return 0;
+        }
+        if (error == ETIMEDOUT) {
+            return -ETIMEDOUT;
+        }
+        if (error != EINTR) {
+            return -1;
+        }
+    }
+}
+
+/* 回收全部已创建的线程，并记录无法按时退出的模块。
+ * 参数：failed_names —— const char *[]，输出数组，写入超时模块名指针；
+ *       failed_max   —— int，failed_names 容量；
+ *       failed_count —— int *，输出实际超时个数。
+ * 返回值：无。
+ * 说明：调用前必须已置 g_app_running=0。
+ *       正常 join 等待 JOIN_WAIT_MS；超过则不再阻塞主线程，而是记录模块名并
+ *       交给调用者决定是跳过 deinit 还是直接退出，避免程序卡在"正在退出..."。 */
+static void join_workers(const char **failed_names, int failed_max, int *failed_count)
 {
     size_t i;
     int error;
+    int n = 0;
 
     for (i = 0; i < ARRAY_LEN(g_modules); ++i) {
         if (!g_modules[i].started) {
             continue;
         }
 
-        error = pthread_join(g_modules[i].tid, NULL);
-        if (error != 0) {
+        error = join_one_timed(g_modules[i].tid, g_modules[i].name, JOIN_WAIT_MS);
+        if (error == -ETIMEDOUT) {
+            fprintf(stderr, "GTMT: 模块 %s 线程超过 %dms 未退出，跳过 deinit 直接返回 shell\n",
+                    g_modules[i].name, JOIN_WAIT_MS);
+            if (n < failed_max) {
+                failed_names[n] = g_modules[i].name;
+            }
+            n++;
+        } else if (error != 0) {
             fprintf(stderr, "GTMT: 等待模块 %s 线程退出失败: %s\n",
                     g_modules[i].name, strerror(error));
         }
 
         g_modules[i].started = 0;
+    }
+
+    if (failed_count) {
+        *failed_count = n;
     }
 }
 
@@ -580,8 +660,11 @@ int main(int argc, char **argv)
     }
 
     if (start_workers() != 0) {
+        const char *failed[ARRAY_LEN(g_modules)];
+        int failed_n = 0;
+
         app_request_exit();
-        join_workers();
+        join_workers(failed, ARRAY_LEN(failed), &failed_n);
         deinit_modules();
         store_deinit();
         return 1;
@@ -590,9 +673,27 @@ int main(int argc, char **argv)
     command_loop();                     /* 主线程处理命令行，返回即代表退出 */
 
     app_request_exit();                 /* 通知全部业务线程结束 */
-    join_workers();                     /* 等待线程真正退出后再释放硬件 */
-    deinit_modules();
-    store_deinit();
+    {
+        const char *failed[ARRAY_LEN(g_modules)];
+        int failed_n = 0;
+
+        join_workers(failed, ARRAY_LEN(failed), &failed_n);
+        if (failed_n == 0) {
+            /* 所有线程都在 JOIN_WAIT_MS 内正常退出：可以安全释放硬件与存储。 */
+            deinit_modules();
+            store_deinit();
+        } else {
+            /* 有线程被慢速 I/O / 硬件 ioctl 卡住：
+             * 不能调用 deinit_modules()，否则会 close 线程仍在使用的 fd，
+             * 导致 use-after-close；也不能再等，否则 shell 永远不返回。
+             * 直接 _exit(0) 让 OS 回收资源，由下次启动时 drv_*_init() 强制复位
+             * 硬件输出（继电器/蜂鸣器等默认关闭）。 */
+            fprintf(stderr, "GTMT: %d 个模块线程未退出，直接结束进程以返回 shell\n",
+                    failed_n);
+            store_deinit();
+            _exit(0);
+        }
+    }
 
     return 0;
 }

@@ -775,32 +775,29 @@ static int all_digits(const char *s, int n)
 
 /* ------------------------------------------------------------------
  * parse_path_line —— 解析历史轨迹文件的一行
- * 功能：把两种常见轨迹行格式解析成经纬度/速度/方向/UTC 时间。
+ * 功能：把"日期(8位) 时间(6位) 经度 纬度 [高程]"格式解析成经纬度与 UTC 时间。
  * 参数：char *line —— 已去首尾空白的行（会被就地切分成若干 token）；
  *       int lineno —— 行号（仅保留兼容，未参与判定）；
  *       double *lat, *lon —— 输出纬度与经度（度，正北正东）；
- *       double *speed —— 输出速度 km/h（无则为 0）；int *dir —— 方向角（无则 0）；
- *       time_t *utc —— 输出该点 UTC 时间（无时间字段时取当前时间）。
- * 返回值：int —— 1 解析成功；0 该行应被跳过（注释/表头/字段不足/坐标越界）。
+ *       double *speed —— 输出速度 km/h（轨迹点不携带速度，恒为 0）；
+ *       int *dir —— 输出方向角（轨迹点不携带方向，恒为 0）；
+ *       time_t *utc —— 输出该点 UTC 时间。
+ * 返回值：int —— 1 解析成功；0 该行应被跳过（注释/表头/字段不足/格式错误/坐标越界）。
  * 核心逻辑：
  *   1) 以空格/制表符/逗号切分，最多 8 个 token，遇 '#' 视为注释停止；
- *      少于 2 个 token 直接返回 0；
- *   2) 格式 B：tok[0] 为 8 位数字日期、tok[1] 为 6 位数字时间，则
- *      tok[2]=经度、tok[3]=纬度（注意经度在前），时间按北京时间转 UTC，
- *      经纬度越界返回 0；
- *   3) 格式 A：tok[0]=纬度、tok[1]=经度（必须以数字或正负号开头），
- *      随后 token 依次识别 14 位数字时间戳、速度、方向，时间同样按北京时间；
- *   4) 速度负值钳到 0，方向直接 atoi。
+ *   2) 必须满足 tok[0] 为 8 位数字日期、tok[1] 为 6 位数字时间、且至少还有
+ *      tok[2]=经度、tok[3]=纬度（注意经度在前），时间按北京时间转 UTC；
+ *   3) 经纬度越界返回 0；高程等多余字段直接忽略。
  * 注意：
- *   - 两种格式的经纬度顺序相反，这是原实现的行为，不能"统一"；
+ *   - 已移除格式 A（纬度 经度 ...）兼容，仅接受格式 B；
  *   - 时间统一按北京时间（UTC+8）解释，与终端时区设置无关；
- *   - 无法识别的字段被忽略，不报错，保证导入第三方导出文件时尽量成功。
+ *   - 无法识别的字段被忽略，不报错。
  * ------------------------------------------------------------------ */
 static int parse_path_line(char *line, int lineno, double *lat, double *lon,
                            double *speed, int *dir, time_t *utc)
 {
     char *tok[8];
-    int nt = 0, i, have_spd = 0, have_dir = 0, have_time = 0;
+    int nt = 0;
     char *p = line;
 
     while (*p && nt < 8) {
@@ -810,7 +807,7 @@ static int parse_path_line(char *line, int lineno, double *lat, double *lon,
         while (*p && *p != ' ' && *p != '\t' && *p != ',') p++;
         if (*p) *p++ = '\0';
     }
-    if (nt < 2) return 0;
+    (void)lineno;
     *speed = 0;
     *dir = 0;
     *utc = time(NULL);
@@ -829,39 +826,7 @@ static int parse_path_line(char *line, int lineno, double *lat, double *lon,
         return 1;
     }
 
-    /* 格式 A: 纬度 经度 ...; 表头/非数字行跳过 */
-    if (!((tok[0][0] >= '0' && tok[0][0] <= '9') || tok[0][0] == '-' || tok[0][0] == '+') ||
-        !((tok[1][0] >= '0' && tok[1][0] <= '9') || tok[1][0] == '-' || tok[1][0] == '+')) {
-        return 0;
-    }
-    *lat = atof(tok[0]);
-    *lon = atof(tok[1]);
-    if (*lat < -90 || *lat > 90 || *lon < -180 || *lon > 180) return 0;
-    *speed = 0;
-    *dir = 0;
-    *utc = time(NULL);
-    for (i = 2; i < nt; i++) {
-        size_t l = strlen(tok[i]);
-
-        if (l == 14 && all_digits(tok[i], 14)) {
-            int y, mo, d, h, mi, se;
-
-            sscanf(tok[i], "%4d%2d%2d%2d%2d%2d", &y, &mo, &d, &h, &mi, &se);
-            *utc = time_from_beijing_fields(y, mo, d, h, mi, se);
-            have_time = 1;
-        } else if (!have_spd) {
-            *speed = atof(tok[i]);
-            if (*speed < 0) *speed = 0;
-            have_spd = 1;
-        } else if (!have_dir) {
-            *dir = atoi(tok[i]);
-            have_dir = 1;
-        }
-    }
-    (void)lineno;
-    (void)have_time;
-    (void)have_dir;
-    return 1;
+    return 0;
 }
 
 /* ------------------------------------------------------------------
