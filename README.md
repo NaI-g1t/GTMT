@@ -1,8 +1,7 @@
 # GTMT 地质样品运输监控终端
 
-FS6818（ARM Cortex-A9 / 嵌入式 Linux）上的样品运输监控终端。本工程由已验证的原型工程
-`geosample-terminal` 完整迁移而来：业务逻辑、协议字节、命令行为、数据文件格式均与原实现
-一致，同时按 GTMT 框架完成了分层拆分、命名规范化、异常处理补全与逐函数中文注释。
+FS6818（ARM Cortex-A9 / 嵌入式 Linux）上的样品运输监控终端。工程按分层架构组织，
+包含业务逻辑、协议编解码、命令行、本地持久化与 9 个硬件驱动，并逐函数附中文注释。
 
 ## 目录结构
 
@@ -50,13 +49,12 @@ GTMT/
 | 驱动层 | `include/driver/*.h` + `driver/*.c` | 自己的头、`board_conf.h`、`util.h`、系统头 |
 | 板级配置 | `include/board_conf.h` | 无（纯宏） |
 
-硬性约束（迁移时逐条落实）：
+硬性约束：
 
 - 业务层**不得**直接访问 `/dev` 节点、不得调用 `ioctl`/`socket`，硬件一律经过 `drv_*.h`。
 - 驱动层**不得**包含任何业务头（`common.h`/`store.h`/`sensor.h` …），也不反向引用业务函数。
 - 依赖方向单向：`main → 业务 → 驱动 → 板级配置`，无环。
-- 原实现中 `net.c` 直接 `#include "hal.h"` 的反向依赖已消除：网络层只依赖 `proto.h` 与
-  `driver/drv_net.h`。
+- 网络层只依赖 `proto.h` 与 `driver/drv_net.h`，不反向包含业务头。
 
 ## 返回值约定
 
@@ -66,8 +64,7 @@ GTMT/
 | 纯设置类（`drv_fan_set`、`drv_led_rgb_set`、`indicator_set_mode` 之外的输出函数） | `void` |
 | 布尔型查询（`file_exists`、`app_is_running`） | `1` 真 / `0` 假 |
 
-说明：原工程统一是"1 成功 / 0 失败"，迁移时全部按上表改写；单路硬件缺失不会让程序退出，
-驱动返回 `-1`、业务侧打印告警后降级继续运行（与原 `hal_init()` 的容错行为一致）。
+说明：单路硬件缺失不会让程序退出，驱动返回 `-1`、业务侧打印告警后降级继续运行。
 
 ## 线程模型
 
@@ -96,7 +93,7 @@ printk）→ `store_deinit()`。所有线程均为 joinable，不再使用 detac
 读改写必须成对使用 `GTMT_STATUS_LOCK()`/`GTMT_STATUS_UNLOCK()`，需要整体一致时用
 `status_snapshot()` 取快照。约定：
 
-- 锁内只做内存读写，**不**打印日志、不调用 `store_*`、不操作硬件（与原实现一致）。
+- 锁内只做内存读写，**不**打印日志、不调用 `store_*`、不操作硬件。
 - `store.c` 内部只有自己的 `g_store_lock`，从不访问 `g_sys_status`，两把锁不嵌套。
 - 写权限按模块划分：`sensor` 写采样值与派生量，`fan_ctrl` 写 `fan_on`，`alarm` 写 `buzzer_on`，
   `upload` 写 `net_ok`/统计与平台下发的 `fan_remote`/`remote_door_alarm`/`work_status`/阈值。
@@ -183,20 +180,6 @@ CSV 写入策略为"先写 `<文件>.tmp` 再 `rename` 原子替换"，日志与
   若进程被 `kill -9`，需要重启或手工恢复该值。
 - 箱门驱动为中断模式，`read()` 阻塞，因此必须常驻线程读取（`drv_door.c` 已封装）。
 
-## 从 geosample-terminal 迁移的对应关系
-
-| 原文件 | 现位置 |
-|---|---|
-| `main.c`（命令部分） | `src/command.c`（`main.c` 只保留生命周期编排） |
-| `app.h/app.c` | `include/common.h` + `include/config.h` + `src/config.c` + `main.c`（状态定义） |
-| `monitor.c` | `src/sensor.c`（采集/判定/记录）+ `src/fan_ctrl.c` + `src/alarm.c` |
-| `led.c` | `src/indicator.c` |
-| `ui.c` | `src/led_key.c` |
-| `net.c` | `src/upload.c`（下行指令拆成每指令一个函数） |
-| `proto.c` / `util.c` / `store.c` | `src/proto.c` / `src/util.c` / `src/store.c` |
-| `hal_board.c` + `os_posix.c` | `driver/drv_*.c`（9 个驱动）+ `src/util.c`（时间） |
-| `hal_sim.c` / `os_win32.c` / `build_win.bat` / `tools/platform_sim.py` | 已移除（不再提供 PC 仿真后端） |
-
 ## 验证情况
 
 已在主机侧完成：
@@ -211,14 +194,14 @@ CSV 写入策略为"先写 `<文件>.tmp` 再 `rename` 原子替换"，日志与
    非法参数与未知命令处理、`th` 本地阈值保存并立即生效。
 5. 运行期功能验证：离线队列累计、`uppath` 参数校验、`quit` 正常退出。
 
-本次迁移同时补齐/修正：
+功能补齐/修正：
 
 - 本机门开超时报警（`local_door_alarm`）：门持续开启超过 `door_hint_sec` 秒触发蜂鸣器，
   关门解除，参与 `alarm_active`、报警位、事件与 `status.json`。
 - 真实平台 0x8811 帧的兼容解析（`lenient_parse_8811`）。
-- 离线队列文件名恢复为 `offline_frames.txt`，与旧版本数据兼容。
+- 离线队列文件为 `offline_frames.txt`。
 - 开机时间兜底校准（文件 mtime）与平台 HTTP Date 联网对时（`NO_NET_TIMESYNC=1` 可跳过）。
-- 恢复本地 `th` 温度阈值命令（原实现已有，帮助文本同步）。
+- 本地 `th` 温度阈值命令（帮助文本同步）。
 
 尚未完成（需要开发板）：
 

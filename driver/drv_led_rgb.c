@@ -2,8 +2,6 @@
  *
  * 职责：把"红/绿/蓝三通道亮灭"映射到 fs6818_led 驱动的颜色字符，按通道去重
  *       后下发 ioctl；并负责在初始化时压低内核 printk、退出时恢复。
- * 对应实现：geosample-terminal/src/hal_board.c 的 led_write()、hal_led_set()
- *           与 console_quiet()。
  * 环境依赖：Linux/ARM，/dev/led 由 fs6818_led 驱动提供；日志用 util.h 的
  *           log_line()。只依赖自身头文件、board_conf.h、util.h 与系统头，
  *           不引用任何业务头文件。
@@ -112,7 +110,7 @@ static void led_rgb_write(int color, int on)
 /* 功能：初始化三色灯驱动：打开设备、三路全部熄灭，并压低内核 printk。
  * 参数：无。
  * 返回值：int —— 0 成功；-1 打开 /dev/led 失败（此时设置函数变空操作，
- *         程序继续运行，与原实现一致）。
+ *         程序继续运行）。
  * 核心逻辑：先释放可能残留的句柄；open(O_RDWR) 成功后对三个通道各下发一次
  *           LED_OFF 并把内部状态清零（强制熄灭，避免上次异常退出的残留），
  *           然后开启 console_quiet(1) 抑制驱动 printk。

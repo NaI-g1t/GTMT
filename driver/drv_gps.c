@@ -6,8 +6,6 @@
  *         - 解析 $GNGGA/$GPGGA，质量字段为 0 视为无效；
  *         - 缓存最近一次有效定位，超过 BOARD_GPS_FIX_TIMEOUT_MS 视为过期；
  *         - 超过 BOARD_GPS_AT_RETRY_MS 仍无定位时重发 AT+QGPS=1。
- * 对应实现：geosample-terminal/src/hal_board.c 的 nmea_parse_gga()、
- *           hal_gps_at_send() 与 hal_gps_read()。
  * 环境依赖：Linux/ARM，两个串口字符设备与 termios；日志用 util.h 的
  *           log_line()。只依赖自身头文件、board_conf.h、util.h 与系统头，
  *           不引用任何业务头文件。
@@ -63,7 +61,7 @@ static int  s_line_len = 0;
  *           f[7] 为卫星数；f[2]/f[4] 为 ddmm.mmmm/dddmm.mmmm 形式，
  *           按 "度 = 整数部分，分 = 小数部分/60" 换算成十进制度，
  *           纬度为 'S'、经度为 'W' 时取负；f[9] 为海拔米数，四舍五入成整数。
- *           速度与方向 GGA 里没有，固定写 0（与原实现一致）。
+ *           速度与方向 GGA 里没有，固定写 0。
  * 注意事项：切分依赖把语句复制到本地 buf，不修改调用方的缓冲；
  *           空字符串字段（如 f[2][0]=='\0'）视为无定位；字段数组容量上限
  *           16，超出部分被丢弃且不影响使用（GGA 有效字段都在前 14 个内）。
@@ -142,7 +140,7 @@ static int nmea_parse_gga(const char *line, GpsFix *out)
  *           再用 cfsetispeed/cfsetospeed 设为 B115200，最后 tcsetattr(TCSANOW)
  *           立即生效。
  * 注意事项：老工具链的 termios 可能不支持 cfmakeraw（部分 uClibc 版本），
- *           但目标镜像的 glibc 提供该函数，与原实现保持一致；失败时串口仍能
+ *           但目标镜像的 glibc 提供该函数；失败时串口仍能
  *           打开，只是数据格式可能不对，由调用方按"设备可用"继续。
  */
 static int gps_setup_raw(int fd)
@@ -171,7 +169,7 @@ static int gps_setup_raw(int fd)
  *           （含 \r\n），随后把 s_at_ms 更新为当前单调时间，作为下一次重发的
  *           计时基准。
  * 注意事项：写失败不重试、不记录日志（模块可能刚上电，重发机制会再兜底）；
- *           写出的字节数不检查，与原实现一致。
+ *           写出的字节数不检查。
  */
 static void gps_at_send(void)
 {

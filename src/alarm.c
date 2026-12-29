@@ -1,7 +1,6 @@
 /* alarm.c - 蜂鸣报警
  *
- * 对应原实现 geosample-terminal/src/monitor.c 中的蜂鸣器部分（ev_buzzer 分支与
- * hal_buzzer_set 调用）：
+ * 控制逻辑：
  *   鸣响条件 = 温度越界(temp_alarm) || 平台 0x8811 开门报警(remote_door_alarm)
  *              || 本机门开超时报警(local_door_alarm)
  *              || 平台 0x8818 作业状态非 0(work_status != 0)
@@ -31,8 +30,7 @@ static int s_last_out = -1;
  * 返回值：int —— 0 成功；-1 打开 /dev/beep 或创建脉冲线程失败。
  * 核心逻辑：调用 drv_buzzer_init()（内部强制 BEEP_OFF，轻音模式下同时启动
  *           脉冲线程），成功则把"上次输出"复位为 -1。
- * 注意：s_last_out 保持 -1 表示首轮 alarm_update() 只输出、不打日志，
- *       与原实现首轮 last_buzzer==-1 的静默行为一致。
+ * 注意：s_last_out 保持 -1 表示首轮 alarm_update() 只输出、不打日志。
  * ------------------------------------------------------------------ */
 int alarm_init(void)
 {
@@ -80,7 +78,7 @@ AlarmType alarm_get_type(void)
  *      -> 输出 "[联动] 蜂鸣器..." 日志与 BUZZER_ON/BUZZER_OFF 事件；
  *   4) 记录本次输出到 s_last_out。
  * 注意：
- *   - 首轮（s_last_out == -1）只输出与写回状态，不打日志，与原实现一致；
+ *   - 首轮（s_last_out == -1）只输出与写回状态，不打日志；
  *   - 平台开门报警的自动解除（箱门关闭）由 sensor 在采集周期内完成，
  *     本模块只做"读状态 -> 输出"的联动，不重复改 remote_door_alarm；
  *   - 锁内不做 I/O、日志与 store 调用。
@@ -124,7 +122,7 @@ void alarm_update(void)
  * 核心逻辑：drv_buzzer_set(0) 停止鸣响；加锁把 buzzer_on、remote_door_alarm、
  *           local_door_alarm 清零；把 s_last_out 置 0，保证下一轮更新按"当前已停止"比较。
  * 注意：温度越界与作业状态不属于"可清除"的报警源，若它们仍成立，
- *       下一次 alarm_update() 会重新鸣响，符合原实现的联动语义。
+ *       下一次 alarm_update() 会重新鸣响，符合联动语义。
  * ------------------------------------------------------------------ */
 void alarm_clear(void)
 {

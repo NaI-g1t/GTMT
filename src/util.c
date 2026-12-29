@@ -498,7 +498,7 @@ int read_line_strip(FILE *fp, char *buf, size_t sz, int *first_line)
  * 注意：
  *   - out_sz 为 0 时返回 0 且不写任何内容；
  *   - 空间不足时输出被截断为偶数个字符，返回值为实际字符数，不会越界；
- *   - 输出恒为大写，与原实现一致（离线队列文件依赖该格式，hex_to_bytes 支持大小写）。
+ *   - 输出恒为大写（离线队列文件依赖该格式，hex_to_bytes 支持大小写）。
  * ------------------------------------------------------------------ */
 size_t bytes_to_hex(const uint8_t *in, size_t n, char *out, size_t out_sz)
 {

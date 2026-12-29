@@ -1,18 +1,18 @@
 /* sensor.c - 样品箱温度 / 箱门 / GPS 采集、派生状态判定、边沿事件、本地记录
  *
- * 对应原实现 geosample-terminal/src/monitor.c 中"采集 + 判定 + 事件 + 记录"部分：
+ * 本模块负责"采集 + 判定 + 事件 + 记录"：
  *   1) 每 SENSOR_SAMPLE_PERIOD_MS（200ms）读一次温度、箱门、GPS；
  *   2) GPS 有效时用 haversine 累计里程（>=5km 的单点位移视为跳点丢弃，
  *      累计满 100m 记 0.1km）；
  *   3) 依据温度阈值与平台下发状态算出 temp_high/temp_low/temp_alarm、
  *      alarm_bits/status_bits、alarm_active 与 force_report；
- *   4) 状态翻转与门持续开启提示写控制台日志 + 事件日志（文案与原实现逐字一致）；
+ *   4) 状态翻转与门持续开启提示写控制台日志 + 事件日志；
  *   5) 按 g_cfg.record_interval 追加运输记录，按 STATUS_JSON_PERIOD_MS 写 status.json。
  *
  * 本模块只写共享状态，不直接操作风扇/蜂鸣器/指示灯硬件：
  *   风扇由 fan_ctrl 输出（期望值公式相同），蜂鸣器由 alarm 输出，
  *   指示灯由 indicator 输出；因此 ALARM_BIT_BUZZER 与 STATUS_BIT_FAN_ON 两位
- *   在本模块内按原公式独立推算，保证报文标志与原实现完全一致。
+ *   在本模块内按同一公式独立推算，保证报文标志一致。
  * 目标平台只有 Linux/ARM，故不保留任何平台条件编译分支。
  */
 #include "sensor.h"
@@ -28,14 +28,14 @@
 #include <string.h>
 #include <time.h>
 
-/* 单点位移超过该值（米）视为 GPS 跳点，不计入里程（与原实现一致）。 */
+/* 单点位移超过该值（米）视为 GPS 跳点，不计入里程。 */
 #define SENSOR_JUMP_LIMIT_M     5000.0
 
 /* 里程累计粒度：每累计满该距离（米）记 0.1km（mileage_dm 加 1）。 */
 #define SENSOR_MILEAGE_STEP_M   100.0
 
 /* 调度重同步阈值：落后超过该值（毫秒）就把下一拍直接对齐到当前时刻，
- * 避免长时间阻塞后连续补拍（与原实现的 2s 判定一致）。 */
+ * 避免长时间阻塞后连续补拍。 */
 #define SENSOR_RESYNC_MS        2000
 
 /* ------------------------------------------------------------------
@@ -95,7 +95,7 @@ static const char *work_name(int w)
 /* ------------------------------------------------------------------
  * sensor_log_first_sample —— 首轮采集完成的启动日志与 APP_START 事件
  * 功能：把 g_sys_status.startup_done 置 1（指示灯退出启动态的前置条件），
- *       并输出与原实现一致的启动日志与 APP_START 事件记录。
+ *       并输出启动日志与 APP_START 事件记录。
  * 参数：s —— const SysStatus *，本轮采样快照（不要在持锁状态下传入，
  *       本函数内部会加锁并被 log/store 阻塞）。
  * 返回值：无。
@@ -103,7 +103,7 @@ static const char *work_name(int w)
  *   1) 加锁把 startup_done 置 1 后立即解锁（锁内不做任何 I/O）；
  *   2) 温度有效用 temp_to_str 格式化，无效时用 "--" 占位；
  *   3) 输出 "[监控] 采集线程启动: ..." 日志，再写 source=APP/event=APP_START 事件。
- * 注意：快照 s 是置位之前的副本，本函数不回写 s，保持与原实现一致
+ * 注意：快照 s 是置位之前的副本，本函数不回写 s
  *       （因此首轮 record/status.json 里的 startup_done 仍为 0）。
  * ------------------------------------------------------------------ */
 static void sensor_log_first_sample(const SysStatus *s)
@@ -137,7 +137,7 @@ static void sensor_log_first_sample(const SysStatus *s)
  * 核心逻辑：
  *   1) 依次调用 drv_temp_init()/drv_door_init()/drv_gps_init()，
  *      任一路失败只记录日志并记失败计数，不中断启动（单路缺失由
- *      "本次无有效数据"兜底，与原实现"设备打不开也继续跑"一致）；
+ *      "本次无有效数据"兜底，设备打不开也继续跑）；
  *   2) 复位边沿检测记忆、里程累计与 status.json 计时；
  *   3) 加锁复位里程与派生状态字段（阈值不动，由 main 依配置填好）。
  * 注意：必须在采集线程启动前调用；复位共享状态时不在锁内做任何 I/O。
@@ -314,7 +314,7 @@ int sensor_update(void)
     }
 
     /* 本机兜底：门持续开启达到 door_hint_sec 秒即触发本机开门报警（蜂鸣器），
-     * 关门解除；平台已下发 0x8811 时不再重复置本机标志，与原实现一致。 */
+     * 关门解除；平台已下发 0x8811 时不再重复置本机标志。 */
     if (door_now && g_cfg.door_hint_sec > 0 && !g_sys_status.local_door_alarm &&
         !g_sys_status.remote_door_alarm && g_sys_status.door_open_since_ms > 0 &&
         now_ms - (uint64_t)g_sys_status.door_open_since_ms >=
@@ -527,7 +527,7 @@ void sensor_deinit(void)
  *   3) 若检测到已落后 next_tick 超过 SENSOR_RESYNC_MS，直接把 next_tick
  *      对齐到当前时刻，避免阻塞后连续补拍。
  * 注意：等待期间每 20ms 检查一次 app_is_running()，退出命令最多延迟 20ms；
- *       节拍用绝对时间累加，采集耗时不会累积成周期漂移（与原实现一致）。
+ *       节拍用绝对时间累加，采集耗时不会累积成周期漂移。
  * ------------------------------------------------------------------ */
 void *sensor_thread(void *arg)
 {

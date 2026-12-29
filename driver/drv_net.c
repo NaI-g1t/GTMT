@@ -6,8 +6,6 @@
  *         - 循环发送直到发完，用 MSG_NOSIGNAL 避免对端关闭时进程被 SIGPIPE 杀掉；
  *         - poll 带超时接收，区分"超时（连接保留）"与"对端关闭/链路错误（自动断开）"；
  *         - 幂等关闭，任何失败路径都不会留下半连接。
- * 对应实现：geosample-terminal/src/os_posix.c 的 os_tcp_connect()、os_tcp_close()、
- *           os_tcp_send() 与 os_tcp_recv()。
  * 环境依赖：Linux/ARM 与 BSD socket、poll、select；日志用 util.h 的 log_line()。
  *           只依赖自身头文件、board_conf.h、util.h 与系统头，不引用业务头。
  */
@@ -23,6 +21,8 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/select.h>
 #include <sys/socket.h>
@@ -35,6 +35,30 @@
 /* 当前连接套接字，-1 表示未连接。 */
 static int s_sock = -1;
 
+/* 连续连接失败时最多输出的日志条数：前 3 次打印失败原因，之后静默重试。 */
+#define NET_CONN_FAIL_LOG_MAX  3
+
+/* 本轮断网连续连接失败已输出的日志次数（连接成功后清零）。 */
+static int s_conn_fail_logs;
+
+/* 功能：输出连接失败日志，超过上限后静默。
+ * 参数：fmt/... —— printf 风格格式串与可变参数。
+ * 返回值：无。
+ * 逻辑：s_conn_fail_logs 未达 NET_CONN_FAIL_LOG_MAX 时递增并打印一条，
+ *       达到后直接返回，不再输出任何连接失败信息。 */
+static void conn_fail_log(const char *fmt, ...)
+{
+    char buf[256];
+    va_list ap;
+
+    if (s_conn_fail_logs >= NET_CONN_FAIL_LOG_MAX) return;
+    s_conn_fail_logs++;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    log_line("%s", buf);
+}
+
 /* 功能：初始化网络驱动：清理可能残留的连接状态。
  * 参数：无。
  * 返回值：int —— 固定返回 0（本模块无需要预分配的资源）。
@@ -43,6 +67,7 @@ static int s_sock = -1;
  */
 int drv_net_init(void)
 {
+    s_conn_fail_logs = 0;
     drv_net_close();
     return 0;
 }
@@ -59,7 +84,9 @@ int drv_net_init(void)
  *           getsockopt(SO_ERROR) 取真实错误码，非 0 视为失败；
  *           最后设置 TCP_NODELAY 并保存套接字。
  * 注意事项：任何失败路径都会 close() 刚创建的套接字，保证不泄漏 fd、
- *           不留下半连接；套接字保持非阻塞，后续收发依赖这一点实现超时语义。
+ *           不留下半连接；套接字保持非阻塞，后续收发依赖这一点实现超时语义；
+ *           连续连接失败只在 NET_CONN_FAIL_LOG_MAX(3) 次内输出失败日志，
+ *           之后静默重试，连接成功后计数清零。
  */
 int drv_net_connect(const char *ip, int port, int timeout_ms)
 {
@@ -74,21 +101,21 @@ int drv_net_connect(const char *ip, int port, int timeout_ms)
     socklen_t elen;
 
     if (!ip || port <= 0 || port > 65535) {
-        log_line("[NET] 连接参数非法: ip=%s port=%d", ip ? ip : "(null)", port);
+        conn_fail_log("[NET] 连接参数非法: ip=%s port=%d", ip ? ip : "(null)", port);
         return -1;
     }
     drv_net_close();
 
     s = socket(AF_INET, SOCK_STREAM, 0);
     if (s < 0) {
-        log_line("[NET] 创建套接字失败: %s", strerror(errno));
+        conn_fail_log("[NET] 创建套接字失败: %s", strerror(errno));
         return -1;
     }
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
     addr.sin_port = htons((unsigned short)port);
     if (inet_pton(AF_INET, ip, &addr.sin_addr) != 1) {
-        log_line("[NET] 地址非法: %s", ip);
+        conn_fail_log("[NET] 地址非法: %s", ip);
         close(s);
         return -1;
     }
@@ -96,7 +123,7 @@ int drv_net_connect(const char *ip, int port, int timeout_ms)
     fcntl(s, F_SETFL, flags | O_NONBLOCK);
     rc = connect(s, (struct sockaddr *)&addr, sizeof(addr));
     if (rc < 0 && errno != EINPROGRESS) {
-        log_line("[NET] 连接 %s:%d 失败: %s", ip, port, strerror(errno));
+        conn_fail_log("[NET] 连接 %s:%d 失败: %s", ip, port, strerror(errno));
         close(s);
         return -1;
     }
@@ -108,14 +135,14 @@ int drv_net_connect(const char *ip, int port, int timeout_ms)
     tv.tv_usec = (timeout_ms % 1000) * 1000;
     rc = select(s + 1, NULL, &wfds, &efds, &tv);
     if (rc <= 0 || FD_ISSET(s, &efds)) {
-        log_line("[NET] 连接 %s:%d 超时或异常", ip, port);
+        conn_fail_log("[NET] 连接 %s:%d 超时或异常", ip, port);
         close(s);
         return -1;
     }
     err = 0;
     elen = sizeof(err);
     if (getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &elen) < 0 || err != 0) {
-        log_line("[NET] 连接 %s:%d 失败(SO_ERROR=%d)", ip, port, err);
+        conn_fail_log("[NET] 连接 %s:%d 失败(SO_ERROR=%d)", ip, port, err);
         close(s);
         return -1;
     }
@@ -124,6 +151,7 @@ int drv_net_connect(const char *ip, int port, int timeout_ms)
         setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
     }
     s_sock = s;
+    s_conn_fail_logs = 0;
     return 0;
 }
 

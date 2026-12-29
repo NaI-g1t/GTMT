@@ -1,6 +1,6 @@
 ﻿====================================================================
  地质样品运输监控终端（课题 2）命令速查 & 数码管页面说明
- 适用程序: /root/geosample_terminal   +   tools/platform_sim.py
+ 适用程序: /root/gtmt   +   tools/platform_sim.py
 ====================================================================
 
 一、数码管 10 个页面分别代表什么
@@ -42,10 +42,10 @@
 
 1) 启动程序(本地平台模拟器):
    cd /root
-   ./geosample_terminal --data-dir /root/data --host 192.168.1.102 --port 9000
+   ./gtmt --data-dir /root/data --host 192.168.1.102 --port 9000
 
    以后连真实平台时换地址(注意终端TCP端口是 15343, 15342 是平台网页API端口):
-   ./geosample_terminal --data-dir /root/data --host 120.27.12.200 --port 15343
+   ./gtmt --data-dir /root/data --host 120.27.12.200 --port 15343
 
 2) 程序运行中可在 Xshell 输入的命令:
    help 或 ?         显示本程序所有命令及参数格式
@@ -67,12 +67,10 @@
       时间格式: YYYY-MM-DD 或 "YYYY-MM-DD HH:MM:SS"
       不写输出路径时默认: /root/data/exports/<类型>_<时间戳>.csv
 
-   注意: 板端程序没有 sim 命令(那是 PC 仿真版专用的)。
-
 三、平台模拟器（虚拟机 Ubuntu 终端）命令
 ------------------------------------------------------------
 启动(保持这个窗口不关):
-   cd /mnt/hgfs/share/geosample-terminal
+   cd /mnt/hgfs/share/GTMT
    python3 tools/platform_sim.py --host 0.0.0.0 --port 9000
 
 启动后在同一个窗口直接输入:
@@ -91,7 +89,7 @@
    quit 或 exit        退出平台模拟器
 
 提示:
- - 若提示 [下发失败] 终端未连接: 先在 Xshell 板上启动 geosample_terminal，
+ - 若提示 [下发失败] 终端未连接: 先在 Xshell 板上启动 gtmt，
    看到 [网络] 已连接平台 ... 后再下发。
  - 平台窗口显示 [终端上报] 0x0200 ... 表示收到了板上数据。
 

@@ -2,7 +2,6 @@
  *
  * 职责：把风扇通断抽象成一个布尔量，通过继电器设备节点的 ioctl 控制，
  *       并在模块内部做状态去重，避免重复下发导致驱动反复 printk。
- * 对应实现：geosample-terminal/src/hal_board.c 的 hal_fan_set()。
  * 环境依赖：Linux/ARM，/dev/relay 由 fs6818 继电器驱动提供；
  *           日志用 util.h 的 log_line()。只依赖自身头文件、board_conf.h、
  *           util.h 与系统头，不引用任何业务头文件。
@@ -34,7 +33,7 @@ static int s_on = 0;
 /* 功能：初始化风扇驱动，打开继电器并保证处于关闭状态。
  * 参数：无。
  * 返回值：int —— 0 成功；-1 打开 /dev/relay 失败（此时 drv_fan_set() 变空操作，
- *         程序继续运行，与原实现一致）。
+ *         程序继续运行）。
  * 核心逻辑：open(O_RDWR) 成功后立即下发一次 RELAY_OFF 并复位内部状态，
  *           防止上次异常退出把继电器停在吸合状态。
  * 注意事项：打开失败只记录日志、不 abort；重复调用会先释放旧句柄。

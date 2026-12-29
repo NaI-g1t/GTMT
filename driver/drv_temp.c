@@ -2,7 +2,6 @@
  *
  * 职责：通过 Linux i2c-dev 的用户态接口 I2C_RDWR 一次性完成"写寄存器指针 +
  *       读 2 字节"的复合传输，把 LM75 的 9 位原始值换算成 1/100℃。
- * 对应实现：geosample-terminal/src/hal_board.c 的 hal_read_temp()。
  * 环境依赖：目标平台为 Linux/ARM，需要 /dev/i2c-2 与内核 i2c-dev 模块；
  *           日志用 util.h 的 log_line()。本文件只依赖自身头文件、board_conf.h、
  *           util.h 与系统头，不引用任何业务头文件。
@@ -54,9 +53,9 @@ static int s_fd = -1;
 /* 功能：初始化温度传感器，打开 I2C 总线并设置总线级超时与重试。
  * 参数：无。
  * 返回值：int —— 0 成功；-1 打开 /dev/i2c-2 失败（此时后续读操作返回 -1，
- *         但程序继续运行，与原实现一致）。
+ *         但程序继续运行）。
  * 核心逻辑：已打开过则直接返回成功（幂等）；否则 open(O_RDWR)，
- *           再用 I2C_TIMEOUT=1、I2C_RETRIES=2 设置总线参数，与原实现相同。
+ *           再用 I2C_TIMEOUT=1、I2C_RETRIES=2 设置总线参数。
  * 注意事项：打开失败只记录日志、不 abort；总线参数设置失败不影响后续读取。
  */
 int drv_temp_init(void)
@@ -126,9 +125,8 @@ int drv_temp_read(int *centi)
  * 参数：无。
  * 返回值：无。
  * 核心逻辑：关闭本模块自己打开的 I2C 句柄并把 s_fd 复位为 -1。
- * 注意事项：原实现中温度与数码管共用一个全局 I2C 句柄，所以退出时不能关闭；
- *           本移植中两驱动各自持有独立句柄，关闭自己的句柄不会影响数码管，
- *           语义等价且不会泄漏 fd。关闭后 drv_temp_read() 会返回 -1。
+ * 注意事项：温度与数码管两驱动各自持有独立句柄，关闭自己的句柄不会影响数码管，
+ *           且不会泄漏 fd。关闭后 drv_temp_read() 会返回 -1。
  */
 void drv_temp_deinit(void)
 {

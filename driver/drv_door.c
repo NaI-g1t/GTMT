@@ -3,8 +3,6 @@
  * 职责：该驱动以中断模式实现，read() 会阻塞等待中断，不能放在采集主循环里
  *       直接读。所以本模块内部常驻一个 pthread 读线程，把最新门状态缓存到
  *       静态变量，drv_door_read() 只取缓存、永不阻塞。
- * 对应实现：geosample-terminal/src/hal_board.c 的 hal_door_reader() 与
- *           hal_read_door()。
  * 环境依赖：Linux/ARM，/dev/light_E 由 fs6818 光电开关驱动提供，pthread；
  *           日志用 util.h 的 log_line()。只依赖自身头文件、board_conf.h、
  *           util.h 与系统头，不引用任何业务头文件。

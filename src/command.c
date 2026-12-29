@@ -124,7 +124,7 @@ void command_print_help(void)
  * 返回值：无。
  * 核心逻辑：1) status_snapshot() 取共享状态一致快照，温度阈值与当前温度转字符串；
  *           2) 查询历史轨迹补传进度；
- *           3) 按固定格式逐行输出，格式与原实现逐字一致。
+ *           3) 按固定格式逐行输出。
  * 注意事项：状态只经快照读取，避免 printf 序列期间被其它线程改写。
  */
 static void cmd_info(void)

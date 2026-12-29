@@ -1,6 +1,6 @@
 /* indicator.c - 三色运行状态指示灯（严格按课程文档节拍）
  *
- * 对应原实现 geosample-terminal/src/led.c，节拍表与优先级逐条搬运：
+ * 节拍表与优先级：
  *   启动      ：绿200 / 灭300
  *   正常      ：绿200 / 灭1000
  *   报警      ：红100/灭50/红100/灭50/绿100/灭50/绿100/灭50/蓝100/灭50/蓝100/灭350
@@ -105,8 +105,7 @@ static const IndicatorStep *indicator_pattern(IndicatorMode mode, int *n)
  * 返回值：int —— 0 成功；-1 打开 /dev/led 失败。
  * 核心逻辑：drv_led_rgb_init()（内部三路全灭）；随后 s_mode=启动模式、
  *           s_idx=0、s_step_start_ms 与 s_start_ms 都取当前单调时刻。
- * 注意：s_start_ms 在这里取，等价于原实现在线程入口取的 start，
- *       保证"上电 1.5s 内保持启动节拍"的时间基准一致。
+ * 注意：s_start_ms 在这里取，保证"上电 1.5s 内保持启动节拍"的时间基准一致。
  * ------------------------------------------------------------------ */
 int indicator_init(void)
 {

@@ -1,7 +1,6 @@
 /* fan_ctrl.c - 风扇温控联动
  *
- * 对应原实现 geosample-terminal/src/monitor.c 中的风扇部分（ev_fan 分支与
- * hal_fan_set 调用）：
+ * 控制逻辑：
  *   期望值 = 温度越界(temp_alarm) || 平台 0x8812 遥控开启(fan_remote==ON)
  *   与上次输出不同才下发驱动，并把结果写回 g_sys_status.fan_on，
  *   同时置 force_report（状态改变需立即上报）并输出联动日志与事件记录。
@@ -31,7 +30,7 @@ static int s_last_out = -1;
  * 核心逻辑：调用 drv_fan_init()（内部会强制下发一次断开，防止上次异常退出
  *           把继电器停在吸合状态），成功则把"上次输出"复位为 -1。
  * 注意：s_last_out 保持 -1 表示首轮 fan_ctrl_update() 只输出、不打印事件
- *       也不置 force_report，与原实现首轮 last_fan==-1 的行为一致。
+ *       也不置 force_report。
  * ------------------------------------------------------------------ */
 int fan_ctrl_init(void)
 {
@@ -54,8 +53,7 @@ int fan_ctrl_init(void)
  *      （首轮之外再置 force_report）-> 解锁 -> 输出联动日志 + 事件记录；
  *   4) 记录本次输出到 s_last_out。
  * 注意：
- *   - 首轮（s_last_out == -1）只输出与写回状态，不打日志、不置补报标志，
- *     与原实现首轮 last_fan==-1 的静默行为一致；
+ *   - 首轮（s_last_out == -1）只输出与写回状态，不打日志、不置补报标志；
  *   - 风扇开启原因分两种：温度越界自动联动、平台 0x8812 遥控开启，
  *     关闭原因沿用原文案；
  *   - 锁内不做 I/O、日志与 store 调用。

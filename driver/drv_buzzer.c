@@ -5,8 +5,6 @@
  *         0 —— 常鸣：直接 ioctl 通断；
  *         1 —— 轻音：内部脉冲线程按 BOARD_BEEP_ON_MS / BOARD_BEEP_OFF_MS
  *              交替通断，平均响度显著降低（默认值）。
- * 对应实现：geosample-terminal/src/hal_board.c 的 hal_beep_worker() 与
- *           hal_buzzer_set()。
  * 环境依赖：Linux/ARM，/dev/beep 由 fs6818 蜂鸣器驱动提供，pthread；
  *           日志用 util.h 的 log_line()。只依赖自身头文件、board_conf.h、
  *           util.h 与系统头，不引用任何业务头文件。

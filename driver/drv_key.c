@@ -2,8 +2,6 @@
  *
  * 职责：打开按键输入设备并做非阻塞扫描，只上报"按下"事件（EV_KEY 且
  *       value==1），一次扫描取完内核缓冲中的全部事件、返回第一个按下键码。
- * 对应实现：geosample-terminal/src/hal_board.c 的 open_key_dev() 与
- *           hal_key_read()。
  * 环境依赖：Linux/ARM，输入子系统 /dev/input/eventN 与
  *           /sys/class/input/eventN/device/name；日志用 util.h 的 log_line()。
  *           只依赖自身头文件、board_conf.h、util.h 与系统头，不引用业务头。

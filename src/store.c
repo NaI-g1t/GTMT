@@ -379,7 +379,7 @@ int store_record_append(const SysStatus *s, time_t now, int offline)
  * 逻辑：时间取当前系统时间，描述用 vsnprintf 展开后做 CSV 净化（逗号转中文
  *       逗号、换行转空格），拼成 5 列：time,level,source,event,detail。
  * 注意：detail 超过 511 字节被截断；level/source/event 由调用者保证不含
- *       逗号与换行（都是常量事件码，不做额外净化以保持与原实现一致）。 */
+ *       逗号与换行（都是常量事件码，不做额外净化）。 */
 int store_event(const char *level, const char *source, const char *event,
                 const char *fmt, ...)
 {
