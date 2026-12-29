@@ -1,0 +1,15 @@
+==========================
+// （在虚拟机上执行！）
+// 启动虚拟机后共享NAT网卡给开发板
+sudo sh tools/vm_nat_up.sh
+
+# 命令行传参，不改文件内容
+make CROSS_COMPILE=arm-none-linux-gnueabi-
+
+==========================
+// （板上执行！）
+// 驱动脚本
+sh /root/boot_init.sh
+
+// 启动程序
+./gtmt
