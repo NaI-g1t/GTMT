@@ -14,7 +14,7 @@ GTMT/
 │   ├── config.h            # 运行配置 g_cfg、config.ini 装载
 │   ├── util.h              # 日志/时间/温度/字符串/文件/CSV/hex/地理距离
 │   ├── proto.h             # 协议 V2.1 编解码接口
-│   ├── store.h             # 本地持久化接口（样品/批次/记录/事件/离线队列/导出）
+│   ├── store.h             # 本地持久化接口（记录/事件/离线队列/导出）
 │   ├── sensor.h            # 业务层：采集与判定
 │   ├── fan_ctrl.h          # 业务层：风扇温控
 │   ├── alarm.h             # 业务层：蜂鸣报警
@@ -62,9 +62,9 @@ GTMT/
 
 | 函数类别 | 约定 |
 |---|---|
-| `*_init` / 读取类（`drv_temp_read`、`drv_gps_read`、`store_*_get` 等） | `0` 成功，`-1` 失败 |
+| `*_init` / 读取类（`drv_temp_read`、`drv_gps_read`、`store_settings_load` 等） | `0` 成功，`-1` 失败 |
 | 纯设置类（`drv_fan_set`、`drv_led_rgb_set`、`indicator_set_mode` 之外的输出函数） | `void` |
-| 布尔型查询（`store_sample_add`、`file_exists`、`app_is_running`） | `1` 真 / `0` 假 |
+| 布尔型查询（`file_exists`、`app_is_running`） | `1` 真 / `0` 假 |
 
 说明：原工程统一是"1 成功 / 0 失败"，迁移时全部按上表改写；单路硬件缺失不会让程序退出，
 驱动返回 `-1`、业务侧打印告警后降级继续运行（与原 `hal_init()` 的容错行为一致）。
@@ -132,7 +132,7 @@ make syntax
 ./gtmt --data-dir /mnt/udisk/gtmt-data  # 指定数据目录
 ./gtmt --host 192.168.1.10 --port 9000  # 覆盖平台地址（优先于 config.ini）
 ./gtmt --selftest                       # 只做协议自检（18 项），不初始化硬件
-./gtmt --version | --help
+./gtmt --help
 ```
 
 启动后主线程进入命令行，支持：
@@ -140,13 +140,11 @@ make syntax
 | 命令 | 说明 |
 |---|---|
 | `help` / `?` | 完整帮助 |
-| `info` | 温度/阈值/箱门/风扇/蜂鸣器/报警位/定位/网络/收发统计/批次/样品/历史轨迹 |
-| `sample add\|list\|show\|del` | 样品登记（类型限 岩芯 / 冻土 / 油气藏流体）、列表、详情、删除 |
-| `batch start\|end\|list\|show` | 运输批次管理，结束时样品自动置为"已交付" |
-| `records [条数] [--batch] [--from] [--to]` | 运输记录查询 |
+| `info` | 温度/阈值/箱门/风扇/蜂鸣器/报警位/定位/网络/收发统计/历史轨迹 |
+| `records [条数] [--from] [--to]` | 运输记录查询 |
 | `events [条数] [--from] [--to]` | 事件日志查询 |
-| `export <records\|events\|samples\|batches\|all> [路径]` | 导出 CSV（UTF-8 带 BOM，Excel 可直接打开） |
-| `uppath [路径]` | 历史轨迹逐点补传（默认 `<数据目录>/history_path.txt`） |
+| `export <records\|events\|all> [路径]` | 导出 CSV（UTF-8 带 BOM，Excel 可直接打开） |
+| `uppath <路径文件>` | 历史轨迹逐点补传（必须指定文件；完整路径或数据目录下的文件名） |
 | `quit` / `exit` | 退出 |
 
 ## 数据文件
@@ -157,11 +155,9 @@ make syntax
 |---|---|
 | `config.ini` | 运行配置，不存在时自动生成带注释的默认文件 |
 | `settings.txt` | 平台下发的阈值/电话，优先级高于 `config.ini` |
-| `samples.csv` / `batches.csv` | 样品与批次表 |
-| `records.csv`（19 列）/ `events.csv`（5 列） | 运输记录与事件日志 |
+| `records.csv`（18 列）/ `events.csv`（5 列） | 运输记录与事件日志 |
 | `offline_frames.txt` | 离线上行帧缓存（十六进制文本行，上限 `offline_max`） |
 | `status.json` | 运行态快照，1 秒刷新一次，供上位机轮询 |
-| `history_path.txt` | 历史轨迹示例文件（`uppath` 用） |
 | `exports/` | 导出目录 |
 
 CSV 写入策略为"先写 `<文件>.tmp` 再 `rename` 原子替换"，日志与控制台输出使用 UTF-8。
@@ -208,11 +204,10 @@ CSV 写入策略为"先写 `<文件>.tmp` 再 `rename` 原子替换"，日志与
 1. `--selftest` 协议自检 18 项全部通过（含帧结构、转义、经纬度、BCD 时间、阈值应答）；
    自检期间临时使用示例 BCD 并在返回前恢复，不受现场手机号/终端 ID 配置影响。
 2. 全量语法检查（21 个编译单元，`-Wall -Wextra`）零错误；Linux 专有头文件在主机上以临时垫片替代。
-3. 核心功能测试全部通过：配置装载与 settings 覆盖、样品登记校验/查重/删除、
-   批次开启→样品运输中→结束→样品已交付、记录/事件追加、四类导出、
-   `status.json`（含 `local_door_alarm`）、离线队列先进先出（`offline_frames.txt`）、
+3. 核心功能测试全部通过：配置装载与 settings 覆盖、记录/事件追加、
+   两类导出、`status.json`（含 `local_door_alarm`）、离线队列先进先出（`offline_frames.txt`）、
    温度/CSV/十六进制/距离工具函数。
-4. 命令行测试全部通过：`help/info/th/sample/batch/records/events/export/uppath/quit`、
+4. 命令行测试全部通过：`help/info/th/records/events/export/uppath/quit`、
    非法参数与未知命令处理、`th` 本地阈值保存并立即生效。
 5. 运行期功能验证：离线队列累计、`uppath` 参数校验、`quit` 正常退出。
 
@@ -223,7 +218,6 @@ CSV 写入策略为"先写 `<文件>.tmp` 再 `rename` 原子替换"，日志与
 - 真实平台 0x8811 帧的兼容解析（`lenient_parse_8811`）。
 - 离线队列文件名恢复为 `offline_frames.txt`，与旧版本数据兼容。
 - 开机时间兜底校准（文件 mtime）与平台 HTTP Date 联网对时（`NO_NET_TIMESYNC=1` 可跳过）。
-- 修复批次结束时样品状态未批量置为 `DELIVERED` 的问题（样品行被重复切分）。
 - 恢复本地 `th` 温度阈值命令（原实现已有，帮助文本同步）。
 
 尚未完成（需要开发板）：

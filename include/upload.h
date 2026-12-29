@@ -11,9 +11,6 @@
  * 离线队列补传、历史轨迹逐点补传、平台下行指令处理与应答。
  * ===================================================================== */
 
-/* 默认历史轨迹文件（相对数据目录）。 */
-#define UPLOAD_HISTORY_PATH     "history_path.txt"
-
 /* 重连间隔（毫秒）。 */
 #define UPLOAD_RECONNECT_MS     3000U
 
@@ -57,10 +54,5 @@ int upload_path_submit(const char *path);
  *       active=1 上传中；sent=已发送点数；done=1 上次任务已完成。
  * 返回值：无。 */
 void upload_path_progress(int *active, int *sent, int *done);
-
-/* 取默认历史轨迹文件路径（数据目录内）。
- * 参数：out/sz —— 输出缓冲。
- * 返回值：无。 */
-void upload_default_history_path(char *out, size_t sz);
 
 #endif /* GTMT_UPLOAD_H */

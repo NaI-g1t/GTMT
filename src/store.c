@@ -1,10 +1,8 @@
-/* store.c —— 本地持久化：样品 / 运输批次 / 运输记录 / 事件日志 / 离线帧队列 /
+/* store.c —— 本地持久化：运输记录 / 事件日志 / 离线帧队列 /
  *            运行期设置 / CSV 导出 / 运行态快照（status.json）
  *
  * 文件布局（全部位于 store_init() 指定的数据目录下）：
- *   samples.csv        样品表，10 列
- *   batches.csv        批次表，10 列
- *   records.csv        运输记录表，19 列
+ *   records.csv        运输记录表，18 列
  *   events.csv         事件表，5 列
  *   offline_frames.txt 离线帧队列，每行一帧的十六进制文本，先进先出
  *   settings.txt       key=value 运行期参数（upper/lower/phone）
@@ -35,8 +33,6 @@
 #include <unistd.h>
 
 /* 固定文件名。 */
-#define F_SAMPLES  "samples.csv"
-#define F_BATCHES  "batches.csv"
 #define F_RECORDS  "records.csv"
 #define F_EVENTS   "events.csv"
 #define F_OFFLINE  "offline_frames.txt"
@@ -44,9 +40,7 @@
 #define F_STATUS   "status.json"
 
 /* 表头。列顺序是与上位机 / 命令行解析的硬约定，禁止改动。 */
-#define HDR_SAMPLES "sample_id,type,collection_site,collected_at,batch_id,temp_min_c,temp_max_c,status,operator,remark"
-#define HDR_BATCHES "batch_id,route,vehicle,operator,temp_min_c,temp_max_c,start_time,end_time,status,sample_count"
-#define HDR_RECORDS "time,batch_id,temp_c,temp_valid,temp_upper_c,temp_lower_c,temp_alarm,door_open,fan_on,buzzer_on,alarm_hex,status_hex,lat,lon,speed_kph,alt_m,gps_ok,net_ok,offline"
+#define HDR_RECORDS "time,temp_c,temp_valid,temp_upper_c,temp_lower_c,temp_alarm,door_open,fan_on,buzzer_on,alarm_hex,status_hex,lat,lon,speed_kph,alt_m,gps_ok,net_ok,offline"
 #define HDR_EVENTS  "time,level,source,event,detail"
 
 /* 数据目录基址（不带结尾分隔符）。store_init() 之前为默认值，便于命令行
@@ -73,128 +67,6 @@ static void copy_field(char *dst, size_t sz, const char *src)
     sanitize_csv(dst);
 }
 
-/* 简易 CSV 表：一行表头 + 动态字符串行数组。 */
-typedef struct {
-    char  header[768];              /* 表头整行（不含 BOM 与换行） */
-    char **rows;                    /* 数据行数组，每行是堆上的独立字符串 */
-    int    n;                       /* 已用行数 */
-    int    cap;                     /* 已分配容量（行数） */
-} Csv;
-
-/* 功能：释放整张表（逐行释放内容 + 释放行数组），并把结构体清零。
- * 参数：c —— 表指针。
- * 返回：无。
- * 逻辑：先逐行 free(rows[i])，再 free(rows)，最后 memset 复位；
- *       复位后表头为空串、行数为 0，可安全地被 csv_add() 复用。
- * 注意：c 可为空表（csv_load 失败后的状态），此时各指针为 NULL，free 无副作用。 */
-static void csv_free(Csv *c)
-{
-    int i;
-    for (i = 0; i < c->n; i++) free(c->rows[i]);
-    free(c->rows);
-    memset(c, 0, sizeof(*c));
-}
-
-/* 功能：向表尾追加一行（内部复制字符串）。
- * 参数：c —— 表指针；line —— 待追加的一整行文本（不含 CRLF）。
- * 返回：int —— 1 成功，0 内存不足。
- * 逻辑：容量不足时按 2 倍增长（首次 64 行）realloc，然后 strdup 一行。
- * 注意：追加失败时表保持原状；line 不会被就地修改。 */
-static int csv_add(Csv *c, const char *line)
-{
-    char *dup;
-
-    if (c->n >= c->cap) {
-        int ncap = c->cap ? c->cap * 2 : 64;
-        char **nr = (char **)realloc(c->rows, sizeof(char *) * ncap);
-        if (!nr) return 0;
-        c->rows = nr;
-        c->cap = ncap;
-    }
-    dup = strdup(line);
-    if (!dup) return 0;
-    c->rows[c->n++] = dup;
-    return 1;
-}
-
-/* 功能：把磁盘上的 CSV 表整体读入内存。
- * 参数：path —— 完整文件路径；c —— 输出表（先清零）。
- * 返回：int —— 1 读取成功（文件不存在也返回 0），0 打不开文件。
- * 逻辑：以二进制方式逐行读取；第一行作为表头，其余非空行进入行数组；
- *       read_line_strip() 负责去掉行尾 CRLF 并跳过 UTF-8 BOM。
- * 注意：文件不存在时返回 0 且表被清空，调用者据此判断"表文件缺失"；
- *       单行超过 1024 字节会被拆成多行，与字段长度约定不符时请检查数据来源。 */
-static int csv_load(const char *path, Csv *c)
-{
-    FILE *fp;
-    char buf[1024];
-    int first = 1, have_header = 0;
-
-    memset(c, 0, sizeof(*c));
-    fp = fopen(path, "rb");
-    if (!fp) return 0;
-    while (read_line_strip(fp, buf, sizeof(buf), &first)) {
-        if (buf[0] == '\0') continue;
-        if (!have_header) {
-            snprintf(c->header, sizeof(c->header), "%s", buf);
-            have_header = 1;
-            continue;
-        }
-        csv_add(c, buf);
-    }
-    fclose(fp);
-    return 1;
-}
-
-/* 功能：把整张表写回磁盘（原子替换）。
- * 参数：path —— 目标文件；c —— 源表。
- * 返回：int —— 1 成功，0 无法创建 .tmp 文件。
- * 逻辑：先写 "<path>.tmp"：UTF-8 BOM + 表头行 + 每个数据行，每行以 CRLF 结束；
- *       fflush 后 rename() 覆盖正式文件，断电时旧文件仍然完整。
- * 注意：表头为空串时只写 BOM 与数据行（新建空表会得到"仅 BOM"的文件），
- *       这是 csv_load 未取到表头时的既有行为。 */
-static int csv_save(const char *path, const Csv *c)
-{
-    char tmp[600];
-    FILE *fp;
-    int i;
-
-    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
-    fp = fopen(tmp, "wb");
-    if (!fp) return 0;
-    fwrite("\xEF\xBB\xBF", 1, 3, fp);
-    if (c->header[0]) {
-        fwrite(c->header, 1, strlen(c->header), fp);
-        fwrite("\r\n", 1, 2, fp);
-    }
-    for (i = 0; i < c->n; i++) {
-        fwrite(c->rows[i], 1, strlen(c->rows[i]), fp);
-        fwrite("\r\n", 1, 2, fp);
-    }
-    fflush(fp);
-    fclose(fp);
-    rename(tmp, path);
-    return 1;
-}
-
-/* 功能：按文件名装载表；文件缺失时返回清空后的表，便于"新建并追加"。
- * 参数：name —— 相对文件名；c —— 输出表。
- * 返回：int —— 1 文件存在并读入，0 文件不存在（表已清零）。
- * 逻辑：拼路径后调用 csv_load()，失败时显式 memset 保证表处于干净状态。
- * 注意：返回 0 时表头为空，随后 csv_save() 会写出没有表头的文件；正常流程
- *       中 store_init() 已建好带表头的空表，因此该分支只在文件被外部删除时出现。 */
-static int csv_open_or_create(const char *name, Csv *c)
-{
-    char path[600];
-
-    store_path_of(name, path, sizeof(path));
-    if (!csv_load(path, c)) {
-        memset(c, 0, sizeof(*c));
-        return 0;
-    }
-    return 1;
-}
-
 /* ------------------------- 模块装载 ------------------------- */
 
 /* 功能：初始化存储模块，创建数据目录（含 exports 子目录）与全部固定文件。
@@ -202,7 +74,7 @@ static int csv_open_or_create(const char *name, Csv *c)
  * 返回：int —— 0 成功，-1 失败（目录建不出来或表文件建不出来）。
  * 逻辑：1) 规范化目录名到 g_store_dir；
  *       2) ensure_dir 建主目录，再建 exports 子目录（失败不致命）；
- *       3) 逐个检查 4 张表文件，缺失时写出 BOM + 表头 + CRLF；
+ *       3) 逐个检查 2 张表文件，缺失时写出 BOM + 表头 + CRLF；
  *       4) 离线队列文件缺失时建空文件。
  * 注意：重复调用会重新指定数据目录并按需补建缺失文件，已有数据不受影响；
  *       目录名超过 255 字节会被截断；本函数在业务线程启动前调用，不加锁。 */
@@ -213,8 +85,7 @@ int store_init(const char *dir)
     char sub[600];
     size_t i;
     static const char *files[][2] = {
-        {F_SAMPLES, HDR_SAMPLES}, {F_BATCHES, HDR_BATCHES},
-        {F_RECORDS, HDR_RECORDS}, {F_EVENTS,  HDR_EVENTS}
+        {F_RECORDS, HDR_RECORDS}, {F_EVENTS, HDR_EVENTS}
     };
 
     copy_field(g_store_dir, sizeof(g_store_dir), (dir && *dir) ? dir : DEFAULT_STORE_DIR);
@@ -410,16 +281,16 @@ static void json_escape(char *dst, size_t sz, const char *src)
  * 参数：s —— 当前状态快照指针（调用者负责取一致快照，模块内部不读全局状态）。
  * 返回：无。
  * 逻辑：按固定字段名与顺序拼出 JSON：温度（无效时输出 null）、报警/执行器、
- *       定位、批次与电话、运行统计；字符串字段先做 JSON 转义；
+ *       定位、电话、运行统计；字符串字段先做 JSON 转义；
  *       最后原子写入数据目录下的 status.json。
  * 注意：写失败只记一条日志，不影响主流程（文件被占用 / 磁盘满时上位机
- *       会读到上一版本快照，字段集合与原实现完全一致）。 */
+ *       会读到上一版本快照）。 */
 void store_write_status(const SysStatus *s)
 {
     char path[600];
     char tbuf[32], tj[32], buf[2048];
     char up[16], lo[16];
-    char batch[128], route[192], phone[64];
+    char phone[64];
     int ok;
     time_t now = time(NULL);
 
@@ -428,13 +299,11 @@ void store_write_status(const SysStatus *s)
     else snprintf(tj, sizeof(tj), "null");
     temp_to_str(s->temp_upper, up, sizeof(up));
     temp_to_str(s->temp_lower, lo, sizeof(lo));
-    json_escape(batch, sizeof(batch), s->active_batch);
-    json_escape(route, sizeof(route), s->batch_route);
     json_escape(phone, sizeof(phone), s->phone);
 
     snprintf(buf, sizeof(buf),
         "{\n"
-        "  \"app\": \"%s\", \"version\": \"%s\",\n"
+        "  \"app\": \"%s\",\n"
         "  \"time\": \"%s\",\n"
         "  \"temp_c\": %s, \"temp_valid\": %d, \"temp_upper_c\": %s, \"temp_lower_c\": %s,\n"
         "  \"temp_alarm\": %d, \"temp_high\": %d, \"temp_low\": %d,\n"
@@ -443,17 +312,17 @@ void store_write_status(const SysStatus *s)
         "  \"alarm_bits\": \"0x%08X\", \"status_bits\": \"0x%08X\",\n"
         "  \"gps_ok\": %d, \"lat\": %.6f, \"lon\": %.6f, \"alt_m\": %d, \"speed_kph\": %.1f,\n"
         "  \"sats\": %d, \"net_ok\": %d, \"mileage_dm\": %u,\n"
-        "  \"active_batch\": \"%s\", \"batch_route\": \"%s\", \"phone\": \"%s\",\n"
+        "  \"phone\": \"%s\",\n"
         "  \"uploads_ok\": %u, \"uploads_queued\": %u, \"frames_tx\": %u, \"frames_rx\": %u, \"rx_errors\": %u\n"
         "}\n",
-        APP_NAME, APP_VERSION, tbuf, tj, s->temp_valid, up, lo,
+        APP_NAME, tbuf, tj, s->temp_valid, up, lo,
         s->temp_alarm, s->temp_high, s->temp_low,
         s->door_open, s->fan_on, s->buzzer_on, s->alarm_active,
         s->remote_door_alarm, s->local_door_alarm, s->work_status, s->fan_remote,
         (unsigned)s->alarm_bits, (unsigned)s->status_bits,
         s->gps_ok, s->lat, s->lon, s->alt_m, s->speed_kph,
         s->sats, s->net_ok, (unsigned)s->mileage_dm,
-        batch, route, phone,
+        phone,
         (unsigned)s->uploads_ok, (unsigned)s->uploads_queued,
         (unsigned)s->frames_tx, (unsigned)s->frames_rx, (unsigned)s->rx_errors);
     store_path_of(F_STATUS, path, sizeof(path));
@@ -468,10 +337,10 @@ void store_write_status(const SysStatus *s)
 /* 功能：追加一条运输记录到 records.csv。
  * 参数：s —— 当次采样快照；now —— 记录时间戳；offline —— 1 表示离线期间产生。
  * 返回：int —— 1 成功，0 写失败。
- * 逻辑：19 列固定顺序：time,batch_id,temp_c,temp_valid,temp_upper_c,
- *       temp_lower_c,temp_alarm,door_open,fan_on,buzzer_on,alarm_hex,status_hex,
+ * 逻辑：18 列固定顺序：time,temp_c,temp_valid,temp_upper_c,temp_lower_c,
+ *       temp_alarm,door_open,fan_on,buzzer_on,alarm_hex,status_hex,
  *       lat,lon,speed_kph,alt_m,gps_ok,net_ok,offline。
- *       温度无效时温度列写 "0.00"（保持 19 列不变形），lat/lon 保留 6 位小数、
+ *       温度无效时温度列写 "0.00"（保持 18 列不变形），lat/lon 保留 6 位小数、
  *       速度保留 1 位小数，与上位机解析格式一致。
  * 注意：列数变化会直接破坏上位机与命令行的解析，禁止增删列；
  *       记录以追加方式写入，不做去重。 */
@@ -488,8 +357,8 @@ int store_record_append(const SysStatus *s, time_t now, int offline)
     fmt_local_time(now, tbuf, sizeof(tbuf));
 
     snprintf(line, sizeof(line),
-        "%s,%s,%s,%d,%s,%s,%d,%d,%d,%d,0x%08X,0x%08X,%.6f,%.6f,%.1f,%d,%d,%d,%d",
-        tbuf, s->active_batch, temp, s->temp_valid, up, lo,
+        "%s,%s,%d,%s,%s,%d,%d,%d,%d,0x%08X,0x%08X,%.6f,%.6f,%.1f,%d,%d,%d,%d",
+        tbuf, temp, s->temp_valid, up, lo,
         s->temp_alarm, s->door_open, s->fan_on, s->buzzer_on,
         (unsigned)s->alarm_bits, (unsigned)s->status_bits,
         s->lat, s->lon, s->speed_kph, s->alt_m,
@@ -677,697 +546,28 @@ int store_offline_pop(uint8_t *frame, size_t *n)
     return got;
 }
 
-/* ------------------------- 样品 ------------------------- */
-
-/* 功能：把 samples.csv 的一行解析成 Sample。
- * 参数：row —— 待解析行（会被就地按逗号切分而修改）；s —— 输出结构（先清零）。
- * 返回：无。字段不足 10 个时 s 保持全零。
- * 逻辑：按固定列序解析：sample_id,type,collection_site,collected_at,batch_id,
- *       temp_min_c,temp_max_c,status,operator,remark；温度列用 temp_parse 转回 1/100℃。
- * 注意：row 必须可写（通常是 strdup 出来的副本）；温度列非法时该字段保持 0。 */
-static void sample_parse_row(char *row, Sample *s)
-{
-    char *f[12];
-    int n;
-
-    memset(s, 0, sizeof(*s));
-    n = csv_split(row, f, 12);
-    if (n < 10) return;
-    copy_field(s->id, sizeof(s->id), f[0]);
-    copy_field(s->type, sizeof(s->type), f[1]);
-    copy_field(s->site, sizeof(s->site), f[2]);
-    copy_field(s->collected_at, sizeof(s->collected_at), f[3]);
-    copy_field(s->batch, sizeof(s->batch), f[4]);
-    temp_parse(f[5], &s->temp_min);
-    temp_parse(f[6], &s->temp_max);
-    copy_field(s->status, sizeof(s->status), f[7]);
-    copy_field(s->oper, sizeof(s->oper), f[8]);
-    copy_field(s->remark, sizeof(s->remark), f[9]);
-}
-
-/* 功能：把 Sample 格式化成 samples.csv 的一行。
- * 参数：s —— 源结构；out/sz —— 输出缓冲与长度。
- * 返回：无。
- * 逻辑：温度以 "12.50" / "-6.00" 形式输出，其余字段按列序用逗号连接。
- * 注意：字段超长由 snprintf 截断；调用者负责保证字段内不含逗号（输入侧已净化）。 */
-static void sample_format_row(const Sample *s, char *out, size_t sz)
-{
-    char tmin[16], tmax[16];
-
-    temp_to_str(s->temp_min, tmin, sizeof(tmin));
-    temp_to_str(s->temp_max, tmax, sizeof(tmax));
-    snprintf(out, sz, "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s",
-             s->id, s->type, s->site, s->collected_at, s->batch,
-             tmin, tmax, s->status, s->oper, s->remark);
-}
-
-/* 功能：重算每个批次的样品数并写回 batches.csv 的 sample_count 列。
- * 参数：无（要求调用者已持有 g_store_lock）。
- * 返回：int —— 实际改写成功的批次行数；batches.csv 读不到时返回 0。
- * 逻辑：装载批次表与样品表，对每个批次统计 samples.batch 等于其 batch_id 的
- *       行数，重新格式化整行后替换，最后整表原子保存。
- * 注意：统计的是"该批次名下全部样品"，与样品状态无关；本函数不改变批次状态。 */
-static int batch_refresh_counts_locked(void)
-{
-    char bp[600];
-    Csv batches, samples;
-    int i, j, updated = 0;
-
-    store_path_of(F_BATCHES, bp, sizeof(bp));
-    if (!csv_load(bp, &batches)) return 0;
-    csv_open_or_create(F_SAMPLES, &samples);
-    for (i = 0; i < batches.n; i++) {
-        char *bf[12];
-        char *rowcopy;
-        char newrow[768];
-        char *newdup;
-        int cnt = 0;
-
-        rowcopy = strdup(batches.rows[i]);
-        if (!rowcopy) continue;
-        if (csv_split(rowcopy, bf, 12) < 10) {
-            free(rowcopy);
-            continue;
-        }
-        for (j = 0; j < samples.n; j++) {
-            char *sf[12];
-            char *sc = strdup(samples.rows[j]);
-            if (!sc) continue;
-            if (csv_split(sc, sf, 12) >= 10 && strcmp(sf[4], bf[0]) == 0) cnt++;
-            free(sc);
-        }
-        snprintf(newrow, sizeof(newrow), "%s,%s,%s,%s,%s,%s,%s,%s,%s,%d",
-                 bf[0], bf[1], bf[2], bf[3], bf[4], bf[5], bf[6], bf[7], bf[8], cnt);
-        newdup = strdup(newrow);
-        if (newdup) {
-            free(batches.rows[i]);
-            batches.rows[i] = newdup;
-            updated++;
-        }
-        free(rowcopy);
-    }
-    if (updated) csv_save(bp, &batches);
-    csv_free(&batches);
-    csv_free(&samples);
-    return updated;
-}
-
-/* 功能：把某批次名下的样品批量切换状态。
- * 参数：batch —— 批次号；from1/from2 —— 允许被改写的原状态（from2 可为 NULL）；
- *       to —— 目标状态。
- * 返回：int —— 被改写的样品行数；samples.csv 读不到时返回 0。
- * 逻辑：装载样品表，逐行解析，命中"批次相同且状态是 from1 或 from2"的行时
- *       改状态并重新格式化；有改动才整表原子保存。
- * 注意：要求调用者已持有 g_store_lock；未命中任何行时不会重写文件。 */
-static int samples_mark_status_locked(const char *batch, const char *from1,
-                                      const char *from2, const char *to)
-{
-    char sp[600];
-    Csv samples;
-    int i, changed = 0;
-
-    store_path_of(F_SAMPLES, sp, sizeof(sp));
-    if (!csv_load(sp, &samples)) return 0;
-    for (i = 0; i < samples.n; i++) {
-        char *sc = strdup(samples.rows[i]);
-        Sample s;
-
-        if (!sc) continue;
-        /* sample_parse_row() 会就地切分 sc，只调用一次；字段不足时 s.id 为空串 */
-        sample_parse_row(sc, &s);
-        if (s.id[0] && !strcmp(s.batch, batch) &&
-            (!strcmp(s.status, from1) || (from2 && !strcmp(s.status, from2)))) {
-            char newrow[768];
-            char *newdup;
-            copy_field(s.status, sizeof(s.status), to);
-            sample_format_row(&s, newrow, sizeof(newrow));
-            newdup = strdup(newrow);
-            if (newdup) {
-                free(samples.rows[i]);
-                samples.rows[i] = newdup;
-                changed++;
-            }
-        }
-        free(sc);
-    }
-    if (changed) csv_save(sp, &samples);
-    csv_free(&samples);
-    return changed;
-}
-
-/* 功能：登记一条样品记录。
- * 参数：s —— 待登记样品（按值拷贝，不修改调用者数据）；err/errsz —— 失败原因输出。
- * 返回：int —— 1 成功，0 失败（err 中写入中文原因）。
- * 逻辑：1) 依次校验：编号非空、编号长度 < SAMPLE_ID_LEN、类型属于
- *          "岩芯 / 冻土 / 油气藏流体"、采样地点非空、温区下限 < 上限；
- *       2) batch 为空时填 "-"，采样时间为空时取当前时间；
- *       3) 加锁后查重：编号已存在直接拒绝；
- *       4) 指定了批次时校验批次存在，并按批次状态定初值：
- *          ACTIVE → IN_TRANSIT，否则 → REGISTERED；未指定批次 → REGISTERED；
- *       5) 追加一行、整表保存，并刷新各批次样品数。
- * 注意：校验顺序决定报错优先级，保持与原实现一致；字段超长会被截断存储
- *       （编号长度例外，超长直接拒绝）；重复编号不会覆盖已有记录。 */
-int store_sample_add(const Sample *in, char *err, size_t errsz)
-{
-    char sp[600], bp[600];
-    Csv samples, batches;
-    Sample s = *in;
-    char row[768];
-    int i;
-
-    if (!s.id[0]) {
-        snprintf(err, errsz, "样品编号不能为空");
-        return 0;
-    }
-    if (strlen(s.id) >= SAMPLE_ID_LEN) {
-        snprintf(err, errsz, "样品编号过长(最多23字符)");
-        return 0;
-    }
-    if (strcmp(s.type, "岩芯") && strcmp(s.type, "冻土") && strcmp(s.type, "油气藏流体")) {
-        snprintf(err, errsz, "样品类型仅支持: 岩芯 / 冻土 / 油气藏流体");
-        return 0;
-    }
-    if (!s.site[0]) {
-        snprintf(err, errsz, "采样地点不能为空");
-        return 0;
-    }
-    if (s.temp_min >= s.temp_max) {
-        snprintf(err, errsz, "温区下限必须小于上限");
-        return 0;
-    }
-    if (!s.batch[0]) snprintf(s.batch, sizeof(s.batch), "-");
-    if (!s.collected_at[0]) fmt_local_time(time(NULL), s.collected_at, sizeof(s.collected_at));
-
-    pthread_mutex_lock(&g_store_lock);
-    csv_open_or_create(F_SAMPLES, &samples);
-    for (i = 0; i < samples.n; i++) {
-        char *sf[12];
-        char *sc = strdup(samples.rows[i]);
-        int dup = 0;
-
-        if (sc && csv_split(sc, sf, 12) >= 10 && !strcmp(sf[0], s.id)) dup = 1;
-        free(sc);
-        if (dup) {
-            csv_free(&samples);
-            pthread_mutex_unlock(&g_store_lock);
-            snprintf(err, errsz, "样品编号已存在: %s", s.id);
-            return 0;
-        }
-    }
-
-    /* 批次存在性与状态校验：批次进行中则样品直接进入运输中。 */
-    if (strcmp(s.batch, "-")) {
-        int found = 0;
-
-        store_path_of(F_BATCHES, bp, sizeof(bp));
-        csv_load(bp, &batches);
-        for (i = 0; i < batches.n; i++) {
-            char *bf[12];
-            char *bc = strdup(batches.rows[i]);
-            int hit = 0;
-
-            if (bc && csv_split(bc, bf, 12) >= 10 && !strcmp(bf[0], s.batch)) {
-                hit = 1;
-                found = 1;
-                copy_field(s.status, sizeof(s.status),
-                           !strcmp(bf[8], "ACTIVE") ? "IN_TRANSIT" : "REGISTERED");
-            }
-            free(bc);
-            if (hit) break;
-        }
-        csv_free(&batches);
-        if (!found) {
-            csv_free(&samples);
-            pthread_mutex_unlock(&g_store_lock);
-            snprintf(err, errsz, "批次不存在: %s (请先 batch start 或省略 --batch)", s.batch);
-            return 0;
-        }
-    } else {
-        copy_field(s.status, sizeof(s.status), "REGISTERED");
-    }
-
-    sample_format_row(&s, row, sizeof(row));
-    csv_add(&samples, row);
-    store_path_of(F_SAMPLES, sp, sizeof(sp));
-    csv_save(sp, &samples);
-    csv_free(&samples);
-    batch_refresh_counts_locked();
-    pthread_mutex_unlock(&g_store_lock);
-    return 1;
-}
-
-/* 功能：按编号查询单条样品。
- * 参数：id —— 样品编号；out —— 输出结构。
- * 返回：int —— 1 找到，0 不存在。
- * 逻辑：加锁装载样品表，逐行解析后比较 id，命中即写 out 并停止。
- * 注意：空行 / 字段不足 10 的行被跳过（解析结果全零，id 为空不会误命中）。 */
-int store_sample_get(const char *id, Sample *out)
-{
-    char sp[600];
-    Csv samples;
-    int i, found = 0;
-
-    store_path_of(F_SAMPLES, sp, sizeof(sp));
-    pthread_mutex_lock(&g_store_lock);
-    csv_load(sp, &samples);
-    for (i = 0; i < samples.n; i++) {
-        char *sc = strdup(samples.rows[i]);
-
-        if (sc) {
-            Sample tmp;
-            sample_parse_row(sc, &tmp);
-            if (tmp.id[0] && !strcmp(tmp.id, id)) {
-                *out = tmp;
-                found = 1;
-            }
-            free(sc);
-        }
-        if (found) break;
-    }
-    csv_free(&samples);
-    pthread_mutex_unlock(&g_store_lock);
-    return found;
-}
-
-/* 功能：列出样品（可按批次过滤）。
- * 参数：out —— 输出数组；max —— 数组容量；batch_filter —— 批次号，NULL 或空串表示全部。
- * 返回：int —— 实际写入的条数（不超过 max）。
- * 逻辑：加锁装载样品表，逐行解析，过滤后按文件顺序（即登记顺序）拷进 out。
- * 注意：max 为 0 或负数时返回 0；输出不做排序。 */
-int store_sample_list(Sample *out, int max, const char *batch_filter)
-{
-    char sp[600];
-    Csv samples;
-    int i, cnt = 0;
-
-    store_path_of(F_SAMPLES, sp, sizeof(sp));
-    pthread_mutex_lock(&g_store_lock);
-    csv_load(sp, &samples);
-    for (i = 0; i < samples.n && cnt < max; i++) {
-        char *sc = strdup(samples.rows[i]);
-        Sample s;
-
-        if (!sc) continue;
-        sample_parse_row(sc, &s);
-        free(sc);
-        if (batch_filter && *batch_filter && strcmp(s.batch, batch_filter) != 0) continue;
-        out[cnt++] = s;
-    }
-    csv_free(&samples);
-    pthread_mutex_unlock(&g_store_lock);
-    return cnt;
-}
-
-/* 功能：删除一条尚未开始运输的样品。
- * 参数：id —— 样品编号；err/errsz —— 失败原因输出。
- * 返回：int —— 1 删除成功，0 失败（不存在 / 状态不允许）。
- * 逻辑：加锁装载样品表，定位行号后校验状态；只有 REGISTERED 允许删除，
- *       删除后整体前移、条数减一、整表保存，并刷新批次样品数。
- * 注意：状态为 IN_TRANSIT / DELIVERED 时报"已开始运输/已交付，不允许删除"；
- *       删除的是行指针，行数组尾部槽位在条数减一后不再被访问。 */
-int store_sample_remove(const char *id, char *err, size_t errsz)
-{
-    char sp[600];
-    Csv samples;
-    int i, idx = -1;
-    Sample s;
-
-    pthread_mutex_lock(&g_store_lock);
-    store_path_of(F_SAMPLES, sp, sizeof(sp));
-    csv_load(sp, &samples);
-    for (i = 0; i < samples.n; i++) {
-        char *sc = strdup(samples.rows[i]);
-
-        if (sc) {
-            Sample tmp;
-            sample_parse_row(sc, &tmp);
-            if (tmp.id[0] && !strcmp(tmp.id, id)) {
-                s = tmp;
-                idx = i;
-            }
-            free(sc);
-            if (idx >= 0) break;
-        }
-    }
-    if (idx < 0) {
-        csv_free(&samples);
-        pthread_mutex_unlock(&g_store_lock);
-        snprintf(err, errsz, "样品不存在: %s", id);
-        return 0;
-    }
-    if (strcmp(s.status, "REGISTERED") != 0) {
-        csv_free(&samples);
-        pthread_mutex_unlock(&g_store_lock);
-        snprintf(err, errsz, "样品 %s 状态为 %s，已开始运输/已交付，不允许删除", id, s.status);
-        return 0;
-    }
-    free(samples.rows[idx]);
-    for (i = idx; i < samples.n - 1; i++) samples.rows[i] = samples.rows[i + 1];
-    samples.n--;
-    csv_save(sp, &samples);
-    csv_free(&samples);
-    batch_refresh_counts_locked();
-    pthread_mutex_unlock(&g_store_lock);
-    return 1;
-}
-
-/* ------------------------- 批次 ------------------------- */
-
-/* 功能：把 batches.csv 的一行解析成 Batch。
- * 参数：row —— 待解析行（会被就地切分而修改）；b —— 输出结构（先清零）。
- * 返回：无。字段不足 10 个时 b 保持全零。
- * 逻辑：列序 batch_id,route,vehicle,operator,temp_min_c,temp_max_c,start_time,
- *       end_time,status,sample_count。
- * 注意：row 必须可写；sample_count 用 parse_int_strict 解析，非法则为 0。 */
-static void batch_parse_row(char *row, Batch *b)
-{
-    char *f[12];
-
-    memset(b, 0, sizeof(*b));
-    if (csv_split(row, f, 12) < 10) return;
-    copy_field(b->id, sizeof(b->id), f[0]);
-    copy_field(b->route, sizeof(b->route), f[1]);
-    copy_field(b->vehicle, sizeof(b->vehicle), f[2]);
-    copy_field(b->oper, sizeof(b->oper), f[3]);
-    temp_parse(f[4], &b->temp_min);
-    temp_parse(f[5], &b->temp_max);
-    copy_field(b->start_time, sizeof(b->start_time), f[6]);
-    copy_field(b->end_time, sizeof(b->end_time), f[7]);
-    copy_field(b->status, sizeof(b->status), f[8]);
-    parse_int_strict(f[9], &b->sample_count);
-}
-
-/* 功能：把 Batch 格式化成 batches.csv 的一行。
- * 参数：b —— 源结构；out/sz —— 输出缓冲与长度。
- * 返回：无。
- * 逻辑：温度格式化后按 10 列顺序用逗号连接，末列是 sample_count。
- * 注意：字段超长由 snprintf 截断。 */
-static void batch_format_row(const Batch *b, char *out, size_t sz)
-{
-    char tmin[16], tmax[16];
-
-    temp_to_str(b->temp_min, tmin, sizeof(tmin));
-    temp_to_str(b->temp_max, tmax, sizeof(tmax));
-    snprintf(out, sz, "%s,%s,%s,%s,%s,%s,%s,%s,%s,%d",
-             b->id, b->route, b->vehicle, b->oper, tmin, tmax,
-             b->start_time, b->end_time, b->status, b->sample_count);
-}
-
-/* 功能：开启一个新的运输批次。
- * 参数：b —— 待开启批次（按值拷贝）；err/errsz —— 失败原因输出。
- * 返回：int —— 1 成功，0 失败。
- * 逻辑：1) 依次校验：批次号非空、长度 < BATCH_ID_LEN、路线非空、温区下限 < 上限；
- *       2) 开始时间为空时取当前时间，状态强制 ACTIVE，样品计数清零；
- *       3) 加锁后遍历批次表：批次号重复 → 拒绝；已存在 ACTIVE 批次 → 拒绝；
- *       4) 追加行、整表保存；
- *       5) 把该批次名下 REGISTERED 样品批量置为 IN_TRANSIT，并刷新样品数。
- * 注意：单批次运行是本模块的硬约束（"已有进行中的批次"），必须先 batch end；
- *       校验顺序决定报错优先级，与原实现一致。 */
-int store_batch_start(const Batch *in, char *err, size_t errsz)
-{
-    char bp[600];
-    Csv batches;
-    Batch b = *in;
-    char row[768];
-    int i;
-
-    if (!b.id[0]) {
-        snprintf(err, errsz, "批次号不能为空");
-        return 0;
-    }
-    if (strlen(b.id) >= BATCH_ID_LEN) {
-        snprintf(err, errsz, "批次号过长(最多31字符)");
-        return 0;
-    }
-    if (!b.route[0]) {
-        snprintf(err, errsz, "运输路线/目的地不能为空");
-        return 0;
-    }
-    if (b.temp_min >= b.temp_max) {
-        snprintf(err, errsz, "计划温区下限必须小于上限");
-        return 0;
-    }
-    if (!b.start_time[0]) fmt_local_time(time(NULL), b.start_time, sizeof(b.start_time));
-    snprintf(b.status, sizeof(b.status), "ACTIVE");
-    b.sample_count = 0;
-
-    pthread_mutex_lock(&g_store_lock);
-    store_path_of(F_BATCHES, bp, sizeof(bp));
-    csv_open_or_create(F_BATCHES, &batches);
-    for (i = 0; i < batches.n; i++) {
-        char *bc = strdup(batches.rows[i]);
-        Batch x;
-
-        if (bc) {
-            batch_parse_row(bc, &x);
-            free(bc);
-            if (!strcmp(x.id, b.id)) {
-                csv_free(&batches);
-                pthread_mutex_unlock(&g_store_lock);
-                snprintf(err, errsz, "批次号已存在: %s", b.id);
-                return 0;
-            }
-            if (!strcmp(x.status, "ACTIVE")) {
-                csv_free(&batches);
-                pthread_mutex_unlock(&g_store_lock);
-                snprintf(err, errsz, "已有进行中的批次: %s，请先执行 batch end", x.id);
-                return 0;
-            }
-        }
-    }
-    batch_format_row(&b, row, sizeof(row));
-    csv_add(&batches, row);
-    csv_save(bp, &batches);
-    csv_free(&batches);
-    samples_mark_status_locked(b.id, "REGISTERED", NULL, "IN_TRANSIT");
-    batch_refresh_counts_locked();
-    pthread_mutex_unlock(&g_store_lock);
-    return 1;
-}
-
-/* 功能：结束一个运输批次。
- * 参数：id —— 批次号；为空串或 NULL 表示"结束当前进行中的批次"；
- *       ended —— 输出结束后的批次快照，可为 NULL；err/errsz —— 失败原因输出。
- * 返回：int —— 1 成功，0 失败（批次不存在 / 已经结束）。
- * 逻辑：加锁后遍历批次表定位目标行；写入结束时间、状态改 CLOSED、整表保存；
- *       随后把该批次名下 REGISTERED / IN_TRANSIT 的样品统一置为 DELIVERED，
- *       并刷新各批次样品数。
- * 注意："已经是 CLOSED" 的批次不允许重复结束；ended 在解锁之后才写出，
- *       避免把内部结构暴露在锁外。 */
-int store_batch_end(const char *id, Batch *ended, char *err, size_t errsz)
-{
-    char bp[600];
-    Csv batches;
-    int i, idx = -1;
-    Batch b;
-
-    pthread_mutex_lock(&g_store_lock);
-    store_path_of(F_BATCHES, bp, sizeof(bp));
-    csv_load(bp, &batches);
-    for (i = 0; i < batches.n; i++) {
-        char *bc = strdup(batches.rows[i]);
-
-        if (bc) {
-            batch_parse_row(bc, &b);
-            free(bc);
-            if (id && *id) {
-                if (!strcmp(b.id, id)) {
-                    idx = i;
-                    break;
-                }
-            } else if (!strcmp(b.status, "ACTIVE")) {
-                idx = i;
-                break;
-            }
-        }
-    }
-    if (idx < 0) {
-        csv_free(&batches);
-        pthread_mutex_unlock(&g_store_lock);
-        if (id && *id) snprintf(err, errsz, "批次不存在: %s", id);
-        else snprintf(err, errsz, "当前没有进行中的批次");
-        return 0;
-    }
-    if (!strcmp(b.status, "CLOSED")) {
-        csv_free(&batches);
-        pthread_mutex_unlock(&g_store_lock);
-        snprintf(err, errsz, "批次 %s 已经结束", b.id);
-        return 0;
-    }
-    fmt_local_time(time(NULL), b.end_time, sizeof(b.end_time));
-    snprintf(b.status, sizeof(b.status), "CLOSED");
-    {
-        char row[768];
-        char *newdup;
-
-        batch_format_row(&b, row, sizeof(row));
-        newdup = strdup(row);
-        if (newdup) {
-            free(batches.rows[idx]);
-            batches.rows[idx] = newdup;
-        }
-    }
-    csv_save(bp, &batches);
-    csv_free(&batches);
-    samples_mark_status_locked(b.id, "REGISTERED", "IN_TRANSIT", "DELIVERED");
-    batch_refresh_counts_locked();
-    pthread_mutex_unlock(&g_store_lock);
-    if (ended) *ended = b;
-    return 1;
-}
-
-/* 功能：按批次号查询批次。
- * 参数：id —— 批次号；out —— 输出结构。
- * 返回：int —— 1 找到，0 不存在。
- * 逻辑：加锁装载批次表，逐行解析后比较 id，命中即写 out 并停止。
- * 注意：空行 / 字段不足 10 的行解析后 id 为空，不会误命中。 */
-int store_batch_get(const char *id, Batch *out)
-{
-    char bp[600];
-    Csv batches;
-    int i, found = 0;
-
-    store_path_of(F_BATCHES, bp, sizeof(bp));
-    pthread_mutex_lock(&g_store_lock);
-    csv_load(bp, &batches);
-    for (i = 0; i < batches.n; i++) {
-        char *bc = strdup(batches.rows[i]);
-
-        if (bc) {
-            Batch b;
-            batch_parse_row(bc, &b);
-            free(bc);
-            if (!strcmp(b.id, id)) {
-                *out = b;
-                found = 1;
-                break;
-            }
-        }
-    }
-    csv_free(&batches);
-    pthread_mutex_unlock(&g_store_lock);
-    return found;
-}
-
-/* 功能：列出全部批次。
- * 参数：out —— 输出数组；max —— 数组容量。
- * 返回：int —— 实际写入的条数（不超过 max）。
- * 逻辑：加锁装载批次表，按文件顺序（开启顺序）逐行解析拷出。
- * 注意：max 为 0 或负数时返回 0；输出不做排序；strdup 失败的行被跳过且不计数。 */
-int store_batch_list(Batch *out, int max)
-{
-    char bp[600];
-    Csv batches;
-    int i, cnt = 0;
-
-    store_path_of(F_BATCHES, bp, sizeof(bp));
-    pthread_mutex_lock(&g_store_lock);
-    csv_load(bp, &batches);
-    for (i = 0; i < batches.n && cnt < max; i++) {
-        char *bc = strdup(batches.rows[i]);
-
-        if (bc) {
-            batch_parse_row(bc, &out[cnt]);
-            free(bc);
-            cnt++;
-        }
-    }
-    csv_free(&batches);
-    pthread_mutex_unlock(&g_store_lock);
-    return cnt;
-}
-
-/* 功能：取当前进行中的批次。
- * 参数：out —— 输出结构，可为 NULL（只判断有无）。
- * 返回：int —— 1 存在进行中批次，0 无。
- * 逻辑：加锁装载批次表，找到第一条 status 为 ACTIVE 的记录即返回。
- * 注意：正常情况下至多一条 ACTIVE；历史数据异常时只返回最早的一条。 */
-int store_batch_active(Batch *out)
-{
-    char bp[600];
-    Csv batches;
-    int i, found = 0;
-
-    store_path_of(F_BATCHES, bp, sizeof(bp));
-    pthread_mutex_lock(&g_store_lock);
-    csv_load(bp, &batches);
-    for (i = 0; i < batches.n; i++) {
-        char *bc = strdup(batches.rows[i]);
-
-        if (bc) {
-            Batch b;
-            batch_parse_row(bc, &b);
-            free(bc);
-            if (!strcmp(b.status, "ACTIVE")) {
-                if (out) *out = b;
-                found = 1;
-                break;
-            }
-        }
-    }
-    csv_free(&batches);
-    pthread_mutex_unlock(&g_store_lock);
-    return found;
-}
-
-/* 功能：对外提供批次样品数刷新（加锁包装）。
- * 参数：无。
- * 返回：int —— 改写的批次行数（批次表为空时为 0）。
- * 逻辑：加锁后调用 batch_refresh_counts_locked()。
- * 注意：批次表读不到（文件缺失）时返回 0，不会凭空创建空表。 */
-int store_batch_refresh_counts(void)
-{
-    int r;
-
-    pthread_mutex_lock(&g_store_lock);
-    r = batch_refresh_counts_locked();
-    pthread_mutex_unlock(&g_store_lock);
-    return r;
-}
-
 /* ------------------------- 查询与导出 ------------------------- */
 
-/* 功能：判断一行 CSV 是否满足时间与批次过滤条件。
- * 参数：file_kind —— "records"/"events"/"samples"/"batches"；
- *       f —— 已切分的字段指针数组；nf —— 字段个数；
- *       from/to —— 时间区间（闭区间，空串/NULL 表示不限）；
- *       batch —— 批次过滤值（空串/NULL 表示不限）。
+/* 功能：判断一行 CSV 是否满足时间过滤条件。
+ * 参数：f —— 已切分的字段指针数组；nf —— 字段个数；
+ *       from/to —— 时间区间（闭区间，空串/NULL 表示不限）。
  * 返回：int —— 1 命中，0 不命中。
- * 逻辑：时间列位置随类型不同：records/events 取第 0 列，samples 取第 3 列
- *       （collected_at），batches 无时间列因此时间过滤对它不生效；
- *       比较使用字符串比较（"YYYY-MM-DD HH:MM:SS" 定长格式天然有序）；
- *       批次列：records 第 1 列、samples 第 4 列、batches 第 0 列，events 不过滤。
- * 注意：字段数不足时按"不命中"处理；调用者需保证 from/to 已归一化为
+ * 逻辑：records/events 的时间列均在第 0 列，采用定长字符串比较
+ *       （"YYYY-MM-DD HH:MM:SS" 天然有序）。
+ * 注意：字段数不足 1 时按"不命中"处理；调用者需保证 from/to 已归一化为
  *       完整时间串（见 time_arg_normalize）。 */
-static int export_match_row(const char *file_kind, char **f, int nf,
-                           const char *from, const char *to, const char *batch)
+static int export_match_row(char **f, int nf, const char *from, const char *to)
 {
-    const char *tval = NULL;
-    int bidx = -1;
-
-    if ((from && *from) || (to && *to)) {
-        if (!strcmp(file_kind, "records") || !strcmp(file_kind, "events")) tval = f[0];
-        else if (!strcmp(file_kind, "samples")) tval = (nf > 3) ? f[3] : NULL;
-        if (tval) {
-            if (from && *from && strcmp(tval, from) < 0) return 0;
-            if (to && *to && strcmp(tval, to) > 0) return 0;
-        }
-    }
-    if (batch && *batch) {
-        if (!strcmp(file_kind, "records")) bidx = 1;
-        else if (!strcmp(file_kind, "samples")) bidx = 4;
-        else if (!strcmp(file_kind, "batches")) bidx = 0;
-        if (bidx >= 0) {
-            if (nf <= bidx || strcmp(f[bidx], batch) != 0) return 0;
-        }
-    }
+    if (nf < 1) return 0;
+    if (from && *from && strcmp(f[0], from) < 0) return 0;
+    if (to && *to && strcmp(f[0], to) > 0) return 0;
     return 1;
 }
 
 /* 功能：流式查询 CSV 行，命中即回调（不做格式化，交给调用者解析）。
- * 参数：kind —— "records"/"events"/"samples"/"batches"；
- *       from/to —— 时间过滤（空串或 NULL 表示不限）；batch —— 批次过滤（仅
- *       records / samples / batches 生效）；cb —— 回调，可为 NULL；ud —— 用户数据。
+ * 参数：kind —— "records"/"events"；
+ *       from/to —— 时间过滤（空串或 NULL 表示不限）；cb —— 回调，可为 NULL；
+ *       ud —— 用户数据。
  * 返回：int —— 命中行数（回调中止时为已命中行数）；-1 表示类型未知或文件打不开。
  * 逻辑：打开表文件后先丢一行表头，再逐行读取；每行复制一份用于切分（原行
  *       交给回调），过滤命中则调用 cb 并计数。
@@ -1375,7 +575,7 @@ static int export_match_row(const char *file_kind, char **f, int nf,
  *       因此回调里再调用本模块的其它接口不会死锁；行内容为文件原始顺序
  *       （即时间正序），需要"最近 N 条"的调用者自行取尾部。 */
 int store_query(const char *kind, const char *from, const char *to,
-                const char *batch, store_row_cb cb, void *ud)
+                store_row_cb cb, void *ud)
 {
     const char *file = NULL;
     char src[600], line[1024];
@@ -1384,8 +584,6 @@ int store_query(const char *kind, const char *from, const char *to,
 
     if (!strcmp(kind, "records")) file = F_RECORDS;
     else if (!strcmp(kind, "events")) file = F_EVENTS;
-    else if (!strcmp(kind, "samples")) file = F_SAMPLES;
-    else if (!strcmp(kind, "batches")) file = F_BATCHES;
     else return -1;
     store_path_of(file, src, sizeof(src));
     in = fopen(src, "rb");
@@ -1398,7 +596,7 @@ int store_query(const char *kind, const char *from, const char *to,
         if (line[0] == '\0') continue;
         snprintf(copy, sizeof(copy), "%s", line);
         nf = csv_split(copy, f, 32);
-        if (export_match_row(kind, f, nf, from, to, batch)) {
+        if (export_match_row(f, nf, from, to)) {
             n++;
             if (cb && cb(line, ud) != 0) stop = 1;
         }
@@ -1408,10 +606,9 @@ int store_query(const char *kind, const char *from, const char *to,
 }
 
 /* 功能：把指定表按过滤条件导出成 CSV 文件。
- * 参数：kind —— "records"/"events"/"samples"/"batches"；
+ * 参数：kind —— "records"/"events"；
  *       out_path —— 输出文件路径（父目录会自动创建）；
- *       from/to —— 时间过滤，空串或 NULL 表示不限；batch —— 批次过滤
- *       （仅 records / samples / batches 生效，events 忽略）；
+ *       from/to —— 时间过滤，空串或 NULL 表示不限；
  *       err/errsz —— 失败原因输出。
  * 返回：int —— 导出的数据行数（不含表头）；-1 失败。
  * 逻辑：1) 按 kind 映射到源文件，未知类型直接报错；
@@ -1421,14 +618,13 @@ int store_query(const char *kind, const char *from, const char *to,
  * 注意：导出文件同样带 BOM + CRLF，与源表格式一致；过滤是"边读边写"的流式
  *       处理，内存占用与文件大小无关；输出文件已存在时会被直接覆盖。 */
 int store_export(const char *kind, const char *out_path, const char *from, const char *to,
-                 const char *batch, char *err, size_t errsz)
+                 char *err, size_t errsz)
 {
     static const struct {
         const char *kind;
         const char *file;
     } map[] = {
-        {"records", F_RECORDS}, {"events", F_EVENTS},
-        {"samples", F_SAMPLES}, {"batches", F_BATCHES}
+        {"records", F_RECORDS}, {"events", F_EVENTS}
     };
     const char *file = NULL;
     char src[600];
@@ -1493,7 +689,7 @@ int store_export(const char *kind, const char *out_path, const char *from, const
             }
             snprintf(copy, sizeof(copy), "%s", line);
             nf = csv_split(copy, f, 32);
-            if (export_match_row(kind, f, nf, from, to, batch)) {
+            if (export_match_row(f, nf, from, to)) {
                 fwrite(line, 1, l, out);
                 fwrite("\r\n", 1, 2, out);
                 exported++;

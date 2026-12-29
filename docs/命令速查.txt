@@ -49,34 +49,19 @@
 
 2) 程序运行中可在 Xshell 输入的命令:
    help 或 ?         显示本程序所有命令及参数格式
-   info 或 status    查看温度/箱门/风扇/蜂鸣器/定位/网络/批次/上报统计
-   uppath [路径文件]  上传历史轨迹坐标(默认上传 /root/data/history_path.txt；可指定文件名如 path01.txt)
+   info 或 status    查看温度/箱门/风扇/蜂鸣器/定位/网络/上报统计
+   uppath <路径文件>  上传历史轨迹坐标(必须指定文件：写完整路径如 /root/data/path01.txt，
+                      或只写文件名如 path01.txt 则读取数据目录下的该文件)
                       文件格式: 日期 时间(北京时间) 经度 纬度 [高程(m)]   ← 与 path01.txt 相同
                       例: 20261225 090000 114.516638 38.041671 68.5
                       仅接受格式：日期 时间 经度 纬度 高程，其他格式行会被跳过
    quit 或 exit      退出程序
 
-3) 样品信息登记:
-   sample add <编号> <类型> <采样地点> [--batch 批次] [--min 下限] [--max 上限]
-              [--at "YYYY-MM-DD HH:MM:SS"] [--op 操作员] [--remark 备注]
-      类型: 岩芯 | 冻土 | 油气藏流体
-      例: sample add YP001 岩芯 "湖北黄石采样点" --min -5 --max 8 --op 张三 --remark 1号箱
-   sample list [--batch 批次]      样品列表
-   sample show <编号>              样品详情
-   sample del <编号>               删除样品(仅"已登记"状态可删)
-
-4) 运输批次管理:
-   batch start <批次号> <路线/目的地> [--vehicle 车牌] [--op 押运员] [--min 下限] [--max 上限]
-      例: batch start B20261225 "黄石-北京" --vehicle 鄂A12345 --op 李四 --min -6 --max 10
-   batch end [批次号]   结束批次(省略=结束当前进行中批次)，样品自动置为已交付
-   batch list           批次列表
-   batch show <批次号>  批次详情
-
-5) 记录查询与导出:
-   records [条数] [--batch 批次] [--from 时间] [--to 时间]     历史运输记录(默认最近10条)
+3) 记录查询与导出:
+   records [条数] [--from 时间] [--to 时间]     历史运输记录(默认最近10条)
       例: records 5
    events  [条数] [--from 时间] [--to 时间]                    告警与操作事件
-   export <records|events|samples|batches|all> [输出路径] [--from 时间] [--to 时间] [--batch 批次]
+   export <records|events|all> [输出路径] [--from 时间] [--to 时间]
       例: export records
           export all /root/data/exports/all.csv
       时间格式: YYYY-MM-DD 或 "YYYY-MM-DD HH:MM:SS"
@@ -122,9 +107,6 @@
 3) 按键翻页/轮播:
    按前翻/后翻键 -> Xshell 打印 [数码管] 第 xx/10 页 ...；10秒不按自动轮播。
 4) 数据管理:
-   sample add YP001 岩芯 "黄石采样点" --op 张三
-   batch start B20261225 "黄石-北京" --op 李四
-   sample list
    records 5
    export records
 5) 运行状态指示灯:

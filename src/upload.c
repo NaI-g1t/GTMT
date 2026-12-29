@@ -1314,19 +1314,3 @@ void upload_path_progress(int *active, int *sent, int *done)
     if (done) *done = g_path_job.done;
     pthread_mutex_unlock(&g_path_lock);
 }
-
-/* ------------------------------------------------------------------
- * upload_default_history_path —— 取默认历史轨迹文件路径
- * 功能：拼出数据目录下的默认轨迹文件路径（UPLOAD_HISTORY_PATH）。
- * 参数：char *out —— 输出缓冲；size_t sz —— 缓冲长度。
- * 返回值：无（void）。
- * 核心逻辑：参数非法直接返回；否则调用 store_path_of() 拼装
- *           "<g_cfg.data_dir>/history_path.txt"（只做字符串拼接）。
- * 注意：不检查文件是否存在，是否上传由调用方用 file_exists 判断；
- *       不访问网络与文件系统，可在命令行中安全调用。
- * ------------------------------------------------------------------ */
-void upload_default_history_path(char *out, size_t sz)
-{
-    if (!out || sz == 0) return;
-    store_path_of(UPLOAD_HISTORY_PATH, out, sz);
-}

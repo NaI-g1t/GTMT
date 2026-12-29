@@ -3,7 +3,7 @@
  * 启动顺序：
  *   1) 解析命令行参数（--data-dir/--host/--port/--selftest/--version/--help）
  *   2) 装载配置 config.ini + 运行期设置 settings.txt
- *   3) 初始化本地存储（样品/批次/记录/事件/离线队列）
+ *   3) 初始化本地存储（记录/事件/离线队列）
  *   4) 按模块表顺序初始化业务模块，再为需要并发执行的模块创建线程
  *   5) 主线程进入命令行循环
  * 退出顺序：
@@ -96,8 +96,6 @@ void status_init(void)
     g_sys_status.temp_upper = g_cfg.temp_upper;
     g_sys_status.temp_lower = g_cfg.temp_lower;
     snprintf(g_sys_status.phone, sizeof(g_sys_status.phone), "%s", g_cfg.phone);
-    snprintf(g_sys_status.active_batch, sizeof(g_sys_status.active_batch), "-");
-    snprintf(g_sys_status.batch_route, sizeof(g_sys_status.batch_route), "-");
 }
 
 /* 取共享状态快照。
@@ -176,7 +174,6 @@ static int start_workers(void)
 
 /* 功能：等待单个业务线程在限时内退出。
  * 参数：th   —— pthread_t，目标线程句柄；
- *       name —— const char *，模块名，仅用于日志输出；
  *       timeout_ms —— 限时等待毫秒数。
  * 返回值：int —— 0 线程正常退出；-ETIMEDOUT 超过时限仍未退出。
  * 核心逻辑：
@@ -187,7 +184,7 @@ static int start_workers(void)
  *   - pthread_timedjoin_np() 返回 EINTR 时继续按剩余时间重试；
  *   - 该函数是 glibc/Linux 扩展（_GNU_SOURCE），目标平台为 Linux/ARM，符合项目约束；
  *   - 超时后线程句柄不会被关闭，也不调用 deinit，避免 use-after-close。 */
-static int join_one_timed(pthread_t th, const char *name, int timeout_ms)
+static int join_one_timed(pthread_t th, int timeout_ms)
 {
     struct timespec start, deadline, now, remain;
     long remain_ms;
@@ -249,7 +246,7 @@ static void join_workers(const char **failed_names, int failed_max, int *failed_
             continue;
         }
 
-        error = join_one_timed(g_modules[i].tid, g_modules[i].name, JOIN_WAIT_MS);
+        error = join_one_timed(g_modules[i].tid, JOIN_WAIT_MS);
         if (error == -ETIMEDOUT) {
             fprintf(stderr, "GTMT: 模块 %s 线程超过 %dms 未退出，跳过 deinit 直接返回 shell\n",
                     g_modules[i].name, JOIN_WAIT_MS);
@@ -324,7 +321,7 @@ static void install_signals(void)
 static void fix_clock_if_needed(const char *argv0, const char *data_dir)
 {
     static const char *names[] = { "config.ini", "records.csv", "events.csv",
-                                   "history_path.txt", "settings.txt", NULL };
+                                   "settings.txt", NULL };
     char path[600];
     struct stat st;
     time_t now = time(NULL);
@@ -579,7 +576,7 @@ static int bootstrap(int argc, char **argv)
         } else if (!strcmp(argv[i], "--selftest")) {
             selftest = 1;
         } else if (!strcmp(argv[i], "--version")) {
-            printf("%s v%s\n", APP_NAME, APP_VERSION);
+            printf("%s\n", APP_NAME);
             return 1;
         } else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
             printf("用法: gtmt [--data-dir DIR] [--host IP] [--port N] [--selftest]\n"
@@ -621,18 +618,6 @@ static int bootstrap(int argc, char **argv)
     /* settings.txt 中的运行期阈值/电话优先于 config.ini */
     config_apply_settings();
     status_init();
-
-    /* 若上次退出时仍有进行中的批次，恢复到运行状态，便于上报时分包 */
-    {
-        Batch active;
-
-        if (store_batch_active(&active)) {
-            GTMT_STATUS_LOCK();
-            snprintf(g_sys_status.active_batch, sizeof(g_sys_status.active_batch), "%s", active.id);
-            snprintf(g_sys_status.batch_route, sizeof(g_sys_status.batch_route), "%s", active.route);
-            GTMT_STATUS_UNLOCK();
-        }
-    }
 
     return 0;
 }
