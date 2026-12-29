@@ -4,32 +4,24 @@
 /* =====================================================================
  * 驱动：4x4 矩阵按键（ZLG72128 输入子系统设备，名 "i2cKEY"）
  * 键码为输入子系统上报的 EV_KEY code，只取按下事件（value==1）：
- *   第 1 排功能键 0xf7 0xfb 0xfd 0xfe
- *   第 2 排普通键 0x14 0x13 0x12 0x11
- * 本工程使用：前翻、后翻，并同时兼容第 1 排与第 2 排的左起两键。
+ *   第 1 排功能键：1=0xf7  2=0xfb  3=0xfd  A=0xfe
+ *   第 2 排普通键：4=0x14  5=0x13  6=0x12  B=0x11
+ *   第 3 排普通键：7=0x0c  8=0x0b  9=0x0a  C=0x09
+ *   第 4 排普通键：*=0x04  0=0x03  #=0x02  D=0x01
+ * 本工程使用：A 键（0xfe）前翻、B 键（0x11）后翻，其它键不参与翻页。
  * ===================================================================== */
 
 /* 无按键。 */
 #define DRV_KEY_NONE            0
 
-/* 前翻键（第 1 排左 1）。 */
+/* 前翻键（A 键，键码 0xfe）。 */
 #ifndef DRV_KEY_PREV_CODE
-#define DRV_KEY_PREV_CODE       0xf7
+#define DRV_KEY_PREV_CODE       0xfe
 #endif
 
-/* 后翻键（第 1 排左 2）。 */
+/* 后翻键（B 键，键码 0x11）。 */
 #ifndef DRV_KEY_NEXT_CODE
-#define DRV_KEY_NEXT_CODE       0xfb
-#endif
-
-/* 前翻备用键（第 2 排左 1）。 */
-#ifndef DRV_KEY_PREV_ALT
-#define DRV_KEY_PREV_ALT        0x14
-#endif
-
-/* 后翻备用键（第 2 排左 2）。 */
-#ifndef DRV_KEY_NEXT_ALT
-#define DRV_KEY_NEXT_ALT        0x13
+#define DRV_KEY_NEXT_CODE       0x11
 #endif
 
 /* 初始化按键驱动：按设备名自动定位 eventN，失败时回退默认节点。

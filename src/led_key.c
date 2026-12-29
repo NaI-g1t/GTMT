@@ -62,16 +62,27 @@ static uint64_t s_last_render_ms = 0;
  *       seg_val    —— const char *，数值显示串，例如 "12.50"；
  *       console_val—— const char *，控制台数据值，例如 "12.50 ℃ [正常]"。
  * 返回值：无。
- * 核心逻辑：先整体清零，再用 "%02d%6.6s" 拼出"2 位页号 + 右对齐 6 位数值"
- *           共 8 位的数码管串；标签与数据值各自按缓冲区截断复制。
- * 注意：数值超过 6 个字符会被截断到 6 位（数码管只有 8 位），
- *       与"页号占 2 位、数值右对齐 6 位"的约定一致。
+ * 核心逻辑：先整体清零，按"小数点不占数码管位"计算数值区字符宽度
+ *           （6 + 数值串中小数点个数），再拼出"2 位页号 + 右对齐 6 位数值"
+ *           共 8 位数码管位的显示串；标签与数据值各自按缓冲区截断复制。
+ * 注意：驱动层 '.' 只点亮前一位 dp、不占位，因此这里多留出小数点本身的
+ *       字符宽度，避免含小数点的页（01/02/03/10）末尾空出一位数码管。
  * ------------------------------------------------------------------ */
 static void set_page(LedKeyPage *p, int no, const char *label,
                      const char *seg_val, const char *console_val)
 {
+    int dots = 0;
+    int width;
+    const char *s;
+
+    for (s = seg_val; *s != '\0'; s++) {
+        if (*s == '.') {
+            dots++;
+        }
+    }
+    width = 6 + dots;
     memset(p, 0, sizeof(*p));
-    snprintf(p->seg, sizeof(p->seg), "%02d%6.6s", no, seg_val);
+    snprintf(p->seg, sizeof(p->seg), "%02d%*.*s", no, width, width, seg_val);
     snprintf(p->label, sizeof(p->label), "%s", label);
     snprintf(p->value, sizeof(p->value), "%s", console_val);
 }
@@ -239,8 +250,8 @@ int led_key_init(void)
  * 参数：key —— uint8_t，drv_key_scan() 返回的键码，0 表示无按键。
  * 返回值：无。
  * 核心逻辑：
- *   1) NEXT_CODE/NEXT_ALT -> 页号后翻（+1，环形）；
- *      PREV_CODE/PREV_ALT -> 页号前翻（-1，环形）；其它键码直接忽略；
+ *   1) NEXT_CODE -> 页号后翻（+1，环形）；
+ *      PREV_CODE -> 页号前翻（-1，环形）；其它键码直接忽略；
  *   2) 置手动模式、刷新按键/轮播/渲染三个计时基准、清首屏标志；
  *   3) show_page(cur, 1) 输出数码管并回显控制台。
  * 注意：翻页后计时全部重置，因此"10 秒静默"从本次按键重新开始；
@@ -250,9 +261,9 @@ void led_key_handle_key(uint8_t key)
 {
     uint64_t now;
 
-    if (key == DRV_KEY_NEXT_CODE || key == DRV_KEY_NEXT_ALT) {
-        s_cur = (s_cur + 1) % LED_KEY_PAGE_COUNT;              /* 后翻 */
-    } else if (key == DRV_KEY_PREV_CODE || key == DRV_KEY_PREV_ALT) {
+    if (key == DRV_KEY_NEXT_CODE) {
+        s_cur = (s_cur + 1) % LED_KEY_PAGE_COUNT;              /* 后翻（B 键） */
+    } else if (key == DRV_KEY_PREV_CODE) {
         s_cur = (s_cur + LED_KEY_PAGE_COUNT - 1) % LED_KEY_PAGE_COUNT; /* 前翻 */
     } else {
         return;                                                /* 其它键不处理 */
