@@ -7,7 +7,7 @@
  *           send_generic_ack()、send_temp_ack()
  *   - 下行：handle_plat_ack()/handle_door_alarm()/handle_fan_switch()/
  *           handle_phone_set()/handle_work_status()/handle_temp_set()、
- *           handle_pass_through()、handle_unknown_downlink()、dispatch_downlink()
+ *           handle_unknown_downlink()、dispatch_downlink()
  *   - 接收：recv_pump()、process_rx()
  *   - 调度：send_heartbeat_if_due()、realtime_report()、upload_once()
  *   - 历史轨迹：all_digits()、parse_path_line()、path_job_is_active()、
@@ -556,21 +556,6 @@ static void handle_temp_set(const ProtoFrame *f)
 }
 
 /* ------------------------------------------------------------------
- * handle_pass_through —— 处理 0x8816/0x8817（仅做通用应答）
- * 功能：门禁应答与电子锁控制本课题不实现具体动作，只回成功应答。
- * 参数：const ProtoFrame *f —— 已解析完成的帧。
- * 返回值：无（void）。
- * 核心逻辑：打印"收到 0x???? 指令，本课题仅做通用应答"后回 result=0。
- * 注意：不做长度校验（原实现同样忽略消息体），应答的 ack_id 用的是
- *       原指令的消息 ID，便于平台侧对应。
- * ------------------------------------------------------------------ */
-static void handle_pass_through(const ProtoFrame *f)
-{
-    log_line("[平台] 收到 0x%04X 指令，本课题仅做通用应答", f->msg_id);
-    send_generic_ack(f->msg_id, f->seq, 0);
-}
-
-/* ------------------------------------------------------------------
  * handle_unknown_downlink —— 处理未支持的下行消息 ID
  * 功能：打印并记录未知下行指令，回失败应答。
  * 参数：const ProtoFrame *f —— 已解析完成的帧。
@@ -595,9 +580,8 @@ static void handle_unknown_downlink(const ProtoFrame *f)
  * 参数：const ProtoFrame *f —— 已解析完成的帧。
  * 返回值：无（void）。
  * 核心逻辑：switch (f->msg_id) 覆盖 0x8001/0x8811/0x8812/0x8813/0x8818/
- *           0x8819/0x8816/0x8817，其余走 handle_unknown_downlink()。
- * 注意：0x8816 与 0x8817 共用 handle_pass_through()；
- *       每个分支的处理函数内部自行负责应答（成功/失败取值见各函数注释），
+ *           0x8819，其余走 handle_unknown_downlink()。
+ * 注意：每个分支的处理函数内部自行负责应答（成功/失败取值见各函数注释），
  *       分发层不再补发任何应答，避免重复应答。
  * ------------------------------------------------------------------ */
 static void dispatch_downlink(const ProtoFrame *f)
@@ -620,10 +604,6 @@ static void dispatch_downlink(const ProtoFrame *f)
         break;
     case MSG_TEMP_SET:
         handle_temp_set(f);
-        break;
-    case MSG_ACCESS_ACK:
-    case MSG_LOCK_CTRL:
-        handle_pass_through(f);
         break;
     default:
         handle_unknown_downlink(f);

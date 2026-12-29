@@ -32,15 +32,12 @@ typedef struct {
 /* 消息 ID 定义。 */
 #define MSG_TERM_ACK        0x0001      /* 终端通用应答 */
 #define MSG_HEARTBEAT       0x0002      /* 终端心跳 */
-#define MSG_MEMBER_AUTH     0x0066      /* 终端鉴权（本工程未使用） */
 #define MSG_POS_REPORT      0x0200      /* 位置信息汇报 */
 #define MSG_TEMP_ACK        0x0019      /* 温度阈值设置应答 */
 #define MSG_PLAT_ACK        0x8001      /* 平台通用应答 */
 #define MSG_DOOR_ALARM      0x8811      /* 平台下发：样品箱门开报警 */
 #define MSG_FAN_SWITCH      0x8812      /* 平台下发：风扇开关 */
 #define MSG_PHONE_SET       0x8813      /* 平台下发：报警电话号码 */
-#define MSG_ACCESS_ACK      0x8816      /* 平台下发：门禁应答（仅通用应答） */
-#define MSG_LOCK_CTRL       0x8817      /* 平台下发：电子锁控制（仅通用应答） */
 #define MSG_WORK_STATUS     0x8818      /* 平台下发：作业状态 */
 #define MSG_TEMP_SET        0x8819      /* 平台下发：温度阈值 */
 
