@@ -45,7 +45,7 @@ int  time_arg_normalize(const char *s, char *out, size_t sz, int is_end);
 /* 去掉首尾空白字符（就地修改）。 */
 void str_trim(char *s);
 
-/* CSV 字段净化：逗号替换为中文逗号，去掉换行与回车（就地修改）。 */
+/* CSV 字段净化：逗号替换为分号 ';'，换行与回车替换为空格（就地修改）。 */
 void sanitize_csv(char *s);
 
 /* 严格整数解析：整串必须是可选符号加数字。

@@ -22,9 +22,9 @@ int sensor_init(void);
  * 核心逻辑：
  *   1) 读温度/箱门/GPS，写入 g_sys_status；
  *   2) GPS 有效时累计里程（过滤 >=5km 的跳点，每 100m 记 0.1km）；
- *   3) 依据阈值计算 temp_high/temp_low/temp_alarm、fan_on、buzzer_on、
- *      alarm_bits/status_bits 与 force_report；
- *   4) 边沿事件写事件日志（温度越界/恢复、门开/关、平台报警、作业状态、风扇、蜂鸣器）；
+ *   3) 依据阈值计算 temp_high/temp_low/temp_alarm、alarm_active、
+ *      alarm_bits/status_bits 与 force_report（风扇/蜂鸣器实际输出由 fan_ctrl、alarm 负责）；
+ *   4) 边沿事件写事件日志（温度越界/恢复、门开/关、本机/平台开门报警、作业状态）；
  *   5) 按 record_interval 追加运输记录，按 1s 周期刷新 status.json。
  * 注意：本函数只写共享状态，不直接操作执行器（风扇/蜂鸣器由各自模块输出）。 */
 int sensor_update(void);

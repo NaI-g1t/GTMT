@@ -42,7 +42,6 @@
  * BOARD_SEG_REVERSE=1 时左右镜像（板子排线方向相反时使用）。 */
 #define BOARD_SEG_I2C_ADDR      0x30
 #define BOARD_SEG_REVERSE       0
-#define BOARD_SEG_DEV           "/dev/zlg72128-0"
 
 /* GPS：EC20 模块，NMEA 从 ttyUSB1 读，AT 口 ttyUSB2。
  * 上电后需先发 AT+QGPS=1 开启定位，否则 NMEA 不输出。 */

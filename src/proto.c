@@ -128,44 +128,6 @@ size_t proto_escape(const uint8_t *in, size_t n, uint8_t *out, size_t out_sz)
 }
 
 /* ------------------------------------------------------------------
- * proto_unescape —— 帧内容反转义
- * 功能：把 0x7D 0x02 还原成 0x7E、0x7D 0x01 还原成 0x7D。
- * 参数：in —— const uint8_t *，待反转义数据（不含首尾 7E）；n —— size_t，输入字节数；
- *       out —— uint8_t *，输出缓冲；out_sz —— size_t，输出缓冲长度。
- * 返回值：size_t —— 实际写出的字节数；缓冲不足或遇到非法转义/裸 7E 时返回 0。
- * 核心逻辑：逐字节扫描；遇 0x7D 必须还有后续字节（i+1 < n），
- *           后续为 0x02/0x01 时还原对应字节，其它值视为非法转义返回 0；
- *           普通字节直接输出，但输入中出现裸 0x7E 同样视为非法返回 0。
- * 注意：
- *   - 末尾孤立的 0x7D（遭到截断的半包）会走普通字节分支并被当成非法 7E/普通字节，
- *     实际不会误还原，整帧判定交由 proto_parse；
- *   - 返回值 0 表示"解不出来"，与空输入的 0 重合，调用方只在 n>0 时依赖返回值。
- * ------------------------------------------------------------------ */
-size_t proto_unescape(const uint8_t *in, size_t n, uint8_t *out, size_t out_sz)
-{
-    size_t i, o = 0;
-
-    for (i = 0; i < n; i++) {
-        if (in[i] == 0x7D && i + 1 < n) {
-            uint8_t nx = in[++i];
-            if (nx == 0x02) {
-                if (o >= out_sz) return 0;
-                out[o++] = 0x7E;
-            } else if (nx == 0x01) {
-                if (o >= out_sz) return 0;
-                out[o++] = 0x7D;
-            } else {
-                return 0;
-            }
-        } else {
-            if (o >= out_sz || in[i] == 0x7E) return 0;
-            out[o++] = in[i];
-        }
-    }
-    return o;
-}
-
-/* ------------------------------------------------------------------
  * bcd_digit —— 单个数字字符转数值
  * 功能：把 '0'..'9' 转成 0..9。
  * 参数：c —— char，待转换字符。
@@ -418,13 +380,13 @@ static void put_common_position(uint8_t *body, int alarm, uint32_t status,
  *       now_utc —— time_t，本次上报的 UTC 时间。
  * 返回值：uint16_t —— 消息体长度：常态 28+6=34，温度有效时 28+6+4=38；参数非法返回 0。
  * 核心逻辑：
- *   1) 报警标志：buzzer_on -> bit15（本终端蜂鸣器报警中），
- *      work_status==1 -> bit2（疲劳驾驶）；
- *   2) 状态位：gps_ok -> bit1（定位有效），door_open -> bit22，
- *      fan_on -> bit23；南纬/西经由 put_common_position 追加；
- *   3) 前 28 字节公共定位块；
- *   4) 附加项 0x01 长度 0x04：累计里程 DWORD，单位 1/10 km；
- *   5) 若 temp_valid 为真，追加附加项 0xE1 长度 0x02：样品箱温度 int16，单位 1/100℃。
+ *   1) 报警标志与状态位直接使用 sensor 模块在同一快照内算好的 alarm_bits /
+ *      status_bits（bit15 蜂鸣器报警、bit2 疲劳驾驶；bit1 定位、bit22 门开、
+ *      bit23 风扇等），保证触发 force_report 的当帧就带出最新报警位，
+ *      不依赖 alarm/fan_ctrl 线程稍后回写 buzzer_on/fan_on；
+ *   2) 前 28 字节公共定位块（南纬/西经位由 put_common_position 补充）；
+ *   3) 附加项 0x01 长度 0x04：累计里程 DWORD，单位 1/10 km；
+ *   4) 若 temp_valid 为真，追加附加项 0xE1 长度 0x02：样品箱温度 int16，单位 1/100℃。
  * 注意：
  *   - 附加项顺序与取值不可调整：先里程后温度，温度无效时整项省略（体长 34）；
  *   - 温度按 int16 有符号补码写，-600 编码为 0xFDA8；
@@ -432,19 +394,12 @@ static void put_common_position(uint8_t *body, int alarm, uint32_t status,
  * ------------------------------------------------------------------ */
 uint16_t proto_build_0200(uint8_t *body, size_t sz, const SysStatus *s, time_t now_utc)
 {
-    int alarm = 0;
-    uint32_t status = 0;
     uint16_t n = 28;
 
     if (!body || !s || sz < 60) return 0;
-    if (s->buzzer_on) alarm |= (1 << 15);
-    if (s->work_status == 1) alarm |= (1 << 2);
-    if (s->gps_ok) status |= (1 << 1);
-    if (s->door_open) status |= (1u << 22);
-    if (s->fan_on) status |= (1u << 23);
 
-    put_common_position(body, alarm, status, s->lat, s->lon, s->alt_m,
-                        s->speed_kph, s->direction, now_utc);
+    put_common_position(body, (int)s->alarm_bits, s->status_bits, s->lat, s->lon,
+                        s->alt_m, s->speed_kph, s->direction, now_utc);
 
     /* 附加项 0x01 里程 DWORD, 1/10 km */
     body[n++] = 0x01;
@@ -679,6 +634,8 @@ int proto_selftest(void)
         s.temp_valid = 1; s.temp_centi = 1315;
         s.temp_upper = 1250; s.temp_lower = -600;
         s.fan_on = 1; s.buzzer_on = 1; s.door_open = 1; s.mileage_dm = 17;
+        s.alarm_bits = ALARM_BIT_BUZZER;
+        s.status_bits = STATUS_BIT_GPS_VALID | STATUS_BIT_DOOR_OPEN | STATUS_BIT_FAN_ON;
         bl = proto_build_0200(body, sizeof(body), &s, (time_t)1761895506); /* 2025-10-31 07:25:06 UTC */
         ST_CHECK(bl == 38, "0x0200 体长 = 28+6+4 = 38");
         ST_CHECK(body[28] == 0x01 && body[34] == 0xE1 && body[35] == 0x02 &&

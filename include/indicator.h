@@ -32,9 +32,6 @@ int indicator_init(void);
  * 说明：模式变化时自动重置节拍游标，保证换模式的第一个节拍完整输出。 */
 int indicator_set_mode(IndicatorMode mode);
 
-/* 查询当前模式。返回值：IndicatorMode。 */
-IndicatorMode indicator_get_mode(void);
-
 /* 推进一个节拍并输出一次颜色。
  * 参数：无。返回值：无。
  * 说明：由 indicator_thread 每 INDICATOR_TICK_MS 调用一次；节拍时长到期才切换。 */

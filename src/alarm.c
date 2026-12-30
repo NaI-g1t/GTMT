@@ -6,7 +6,7 @@
  *              || 平台 0x8818 作业状态非 0(work_status != 0)
  *   状态变化才下发驱动，并把结果写回 g_sys_status.buzzer_on 并写联动事件。
  *
- * 报警类型优先级（alarm_get_type）：温度越界 > 开门报警（平台/本机）> 无报警。
+ * 报警优先级由状态判定体现：温度越界、平台/本机开门报警、作业状态均触发鸣响。
  * 本模块只负责蜂鸣器这一路执行器，输入全部来自 g_sys_status，不采集硬件。
  * 目标平台只有 Linux/ARM，故不保留任何平台条件编译分支。
  */
@@ -42,31 +42,6 @@ int alarm_init(void)
 }
 
 /* ------------------------------------------------------------------
- * alarm_get_type —— 查询当前生效的报警类型
- * 功能：按优先级给出报警类型，供指示灯/命令行展示使用。
- * 参数：无。
- * 返回值：AlarmType —— ALARM_TEMP_OUT_OF_RANGE 温度越界；
- *         ALARM_DOOR_TIMEOUT 开门报警（平台 0x8811 或本机超时）；ALARM_NONE 无报警。
- * 核心逻辑：加锁取快照后解锁，先判 temp_alarm，再判 remote_door_alarm / local_door_alarm。
- * 注意：作业状态（0x8818）在枚举里没有独立类型，只参与鸣响判定；
- *       锁内只做内存读取，不打日志。
- * ------------------------------------------------------------------ */
-AlarmType alarm_get_type(void)
-{
-    SysStatus s;
-
-    status_snapshot(&s);
-
-    if (s.temp_alarm) {
-        return ALARM_TEMP_OUT_OF_RANGE;
-    }
-    if (s.remote_door_alarm || s.local_door_alarm) {
-        return ALARM_DOOR_TIMEOUT;
-    }
-    return ALARM_NONE;
-}
-
-/* ------------------------------------------------------------------
  * alarm_update —— 依据共享状态更新蜂鸣器输出
  * 功能：每个周期算一次鸣响期望值，变化时才真正操作硬件并写事件。
  * 参数：无。
@@ -79,6 +54,8 @@ AlarmType alarm_get_type(void)
  *   4) 记录本次输出到 s_last_out。
  * 注意：
  *   - 首轮（s_last_out == -1）只输出与写回状态，不打日志；
+ *   - 0x0200 上报的报警位取自 sensor 算好的 alarm_bits，状态变化时由 sensor 置
+ *     force_report 即时补报，本模块无需重复置位；
  *   - 平台开门报警的自动解除（箱门关闭）由 sensor 在采集周期内完成，
  *     本模块只做"读状态 -> 输出"的联动，不重复改 remote_door_alarm；
  *   - 锁内不做 I/O、日志与 store 调用。
@@ -112,29 +89,6 @@ void alarm_update(void)
     }
 
     s_last_out = want;
-}
-
-/* ------------------------------------------------------------------
- * alarm_clear —— 清除报警
- * 功能：关闭蜂鸣器并清除平台开门报警标志（作业状态由平台下发 0x8818=0 解除）。
- * 参数：无。
- * 返回值：无。
- * 核心逻辑：drv_buzzer_set(0) 停止鸣响；加锁把 buzzer_on、remote_door_alarm、
- *           local_door_alarm 清零；把 s_last_out 置 0，保证下一轮更新按"当前已停止"比较。
- * 注意：温度越界与作业状态不属于"可清除"的报警源，若它们仍成立，
- *       下一次 alarm_update() 会重新鸣响，符合联动语义。
- * ------------------------------------------------------------------ */
-void alarm_clear(void)
-{
-    drv_buzzer_set(0);
-
-    GTMT_STATUS_LOCK();
-    g_sys_status.buzzer_on = 0;
-    g_sys_status.remote_door_alarm = 0;
-    g_sys_status.local_door_alarm = 0;
-    GTMT_STATUS_UNLOCK();
-
-    s_last_out = 0;
 }
 
 /* ------------------------------------------------------------------

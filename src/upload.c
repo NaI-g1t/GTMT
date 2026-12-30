@@ -13,7 +13,7 @@
  *   - 历史轨迹：all_digits()、parse_path_line()、path_job_is_active()、
  *               path_finish()、step_path()
  *
- * 调度周期：重连 2000ms、接收超时 40ms、补传/轨迹 120ms、主循环 30ms。
+ * 调度周期：重连 3000ms、接收超时 40ms、补传/轨迹 120ms、主循环 30ms。
  *
  * 传输层只经 driver/drv_net.h：drv_net_send() 返回 -1 时驱动已自动关闭连接，
  * drv_net_recv() 返回 0 表示对端关闭或链路错误（驱动同样已关闭）。因此本模块
@@ -367,14 +367,14 @@ static void handle_door_alarm(const ProtoFrame *f)
 
 /* ------------------------------------------------------------------
  * handle_fan_switch —— 处理 0x8812 平台下发风扇开关
- * 功能：把平台遥控指令写入 fan_remote（FAN_REMOTE_OFF/ON）。
+ * 功能：把平台遥控指令写入 fan_remote（0=强制关闭，1=强制开启）。
  * 参数：const ProtoFrame *f —— 已解析完成的帧。
  * 返回值：无（void）。
  * 核心逻辑：消息体不足 1 字节回失败应答；否则 b[0] 转 0/1 写入
  *           fan_remote 并置 force_report，打印日志（关闭时追加"温度越界
  *           仍自动联动"提示）、记录 DOWN_FAN 事件，回成功应答。
  * 注意：本模块只写遥控意图，实际风扇输出由 fan_ctrl 模块按温度与遥控
- *       共同决定；FAN_REMOTE_OFF(0)/FAN_REMOTE_ON(1) 与协议取值一致。
+ *       共同决定；fan_remote 取值 0/1 与协议取值一致。
  * ------------------------------------------------------------------ */
 static void handle_fan_switch(const ProtoFrame *f)
 {

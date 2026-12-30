@@ -37,12 +37,6 @@
 /* 数码管当前页数值静默刷新周期（不打印控制台）。 */
 #define LED_KEY_LIVE_MS         100U
 
-/* 无按键操作后退出设置状态（转入自动轮播）的超时时间。 */
-#define LED_KEY_TIMEOUT_MS      10000U
-
-/* 自动轮播时每页停留时间。 */
-#define LED_KEY_ROTATE_MS       3000U
-
 /* 网络线程主循环最小间隔。 */
 #define UPLOAD_LOOP_MS          30U
 
@@ -67,9 +61,8 @@
 #define WORK_STATUS_FATIGUE     1   /* 疲劳驾驶 */
 #define WORK_STATUS_FIELD       2   /* 野外超时作业 */
 
-/* 平台下发的风扇遥控状态（SysStatus.fan_remote）取值。 */
+/* 平台下发的风扇遥控状态（SysStatus.fan_remote）取值：0 表示平台强制关闭。 */
 #define FAN_REMOTE_AUTO         (-1)    /* 跟随温度自动联动 */
-#define FAN_REMOTE_OFF          0       /* 平台强制关闭 */
 #define FAN_REMOTE_ON           1       /* 平台强制开启 */
 
 /* 温度单位说明：全程使用 1/100℃ 的整数（centi-degree），

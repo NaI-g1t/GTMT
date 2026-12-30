@@ -56,13 +56,12 @@
      chmod 666 /dev/led /dev/beep /dev/relay /dev/light_E
 
 1) 启动程序
-   连接平台（终端 TCP 端口 15343，15342 是平台网页 API 端口）：
+   连接平台（终端 TCP 端口 15343）：
      cd /root
      ./gtmt --data-dir /root/data --host 120.27.12.200 --port 15343
 
-   联调其它服务器时把 --host/--port 换成实际地址即可；不带 --host/--port
-   时使用数据目录 config.ini 里的 server_ip/server_port；首次运行会自动
-   生成 config.ini 及数据文件。
+   不带 --host/--port 时使用数据目录 config.ini 里的默认平台地址
+   120.27.12.200:15343；首次运行会自动生成 config.ini 及数据文件。
 
 2) 运行中在 Xshell 输入的命令
    help 或 ?                 显示本程序所有命令及参数格式

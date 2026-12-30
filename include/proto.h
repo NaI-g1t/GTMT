@@ -53,11 +53,10 @@ void     proto_put_u32(uint8_t *p, uint32_t v);
  * 返回值：uint8_t —— 校验码。 */
 uint8_t proto_xor(const uint8_t *p, size_t n);
 
-/* 转义与反转义（0x7E -> 0x7D 0x02，0x7D -> 0x7D 0x01）。
+/* 转义（0x7E -> 0x7D 0x02，0x7D -> 0x7D 0x01）。
  * 参数：in/n —— 输入；out/out_sz —— 输出缓冲与长度。
  * 返回值：实际写出的字节数；缓冲区不足时返回 0。 */
 size_t proto_escape(const uint8_t *in, size_t n, uint8_t *out, size_t out_sz);
-size_t proto_unescape(const uint8_t *in, size_t n, uint8_t *out, size_t out_sz);
 
 /* 按当前配置的手机号/终端 ID 封装一帧（含首尾 7E 与转义）。
  * 参数：out/out_sz —— 输出缓冲；msg_id —— 消息 ID；seq —— 流水号；
@@ -71,7 +70,8 @@ size_t proto_build(uint8_t *out, size_t out_sz, uint16_t msg_id, uint16_t seq,
 int proto_parse(const uint8_t *buf, size_t len, ProtoFrame *f);
 
 /* 构造 0x0200 位置汇报消息体。
- * 参数：body/sz —— 输出缓冲；s —— 当前运行状态快照；now_utc —— 当前 UTC 时间。
+ * 参数：body/sz —— 输出缓冲；s —— 当前运行状态快照（报警标志/状态位取自
+ *                  s->alarm_bits / s->status_bits）；now_utc —— 当前 UTC 时间。
  * 返回值：消息体长度（字节）。 */
 uint16_t proto_build_0200(uint8_t *body, size_t sz, const SysStatus *s, time_t now_utc);
 

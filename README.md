@@ -272,23 +272,17 @@ make syntax                               # 只做 -fsyntax-only 语法检查，
 
 自检共 18 个检查项，覆盖心跳帧解析与重建、转义/反转义、0x0200 定位样例解析、0x8819 阈值解析、0x0019 应答体、0x0001 通用应答体以及按 `SysStatus` 组装 0x0200 报文。自检期间临时使用示例 BCD `091111222201`，返回前恢复原配置。
 
-## 运行与联调
-
-主机本地运行：
-
-```sh
-./gtmt                                  # 使用 ./data 作为数据目录
-./gtmt --data-dir /tmp/gtmt-data        # 指定数据目录
-./gtmt --host 127.0.0.1 --port 9000     # 覆盖平台地址
-```
+## 运行
 
 开发板上运行（详见 `docs/上机操作.txt`、`docs/命令速查.txt`）：
 
 ```sh
 sh /root/boot_init.sh
 cd /root
-./gtmt --data-dir /root/data --host 120.27.12.200 --port 15343  # 指定平台地址
+./gtmt --data-dir /root/data
 ```
+
+程序默认连接 `config.ini` 中的平台地址 `120.27.12.200:15343`。
 
 平台连接状态、温度、报警、消息统计可以通过 `info` 命令查看；`docs/命令速查.txt` 列出了数码管 10 页含义、全部命令和常用验证流程。
 

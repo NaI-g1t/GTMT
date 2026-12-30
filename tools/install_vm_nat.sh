@@ -1,6 +1,6 @@
 #!/bin/bash
 # install_vm_nat.sh - 在虚拟机 Ubuntu 里执行一次, 安装开机自动 NAT 转发服务
-# 用法: bash /mnt/hgfs/share/geosample-terminal/tools/install_vm_nat.sh
+# 用法: bash /mnt/hgfs/share/GTMT/tools/install_vm_nat.sh
 set -e
 SRC="$(cd "$(dirname "$0")" && pwd)/vm_nat_up.sh"
 NAT_IF="${NAT_IF:-ens36}"
